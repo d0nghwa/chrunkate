@@ -1,0 +1,4 @@
+.agents
+
+# Build artifacts.
+core/target/
