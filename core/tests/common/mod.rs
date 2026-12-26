@@ -55,6 +55,9 @@ pub fn build_minimal_chunk_nbt(data_version: i32, status_key: &str, status: &str
     )
 }
 
+#[allow(dead_code)]
+pub type SectionSpec<'a> = (i8, &'a [&'a str], Option<&'a [u64]>);
+
 #[allow(clippy::too_many_arguments)]
 pub fn build_chunk_nbt_with_section(
     data_version: i32,
@@ -65,6 +68,25 @@ pub fn build_chunk_nbt_with_section(
     section_y: i8,
     palette: &[&str],
     packed_longs: Option<&[u64]>,
+) -> Vec<u8> {
+    build_chunk_nbt_with_sections(
+        data_version,
+        x_pos,
+        z_pos,
+        status_key,
+        status,
+        &[(section_y, palette, packed_longs)],
+    )
+}
+
+#[allow(dead_code)]
+pub fn build_chunk_nbt_with_sections(
+    data_version: i32,
+    x_pos: i32,
+    z_pos: i32,
+    status_key: &str,
+    status: &str,
+    sections: &[SectionSpec<'_>],
 ) -> Vec<u8> {
     let mut out = Vec::new();
     out.push(10);
@@ -79,22 +101,30 @@ pub fn build_chunk_nbt_with_section(
     out.push(9);
     push_nbt_str(&mut out, "sections");
     out.push(10);
-    out.extend_from_slice(&1i32.to_be_bytes());
+    out.extend_from_slice(&(sections.len() as i32).to_be_bytes());
+    for &(section_y, palette, packed_longs) in sections {
+        push_section(&mut out, section_y, palette, packed_longs);
+    }
+    out.push(0);
+    out
+}
+
+fn push_section(out: &mut Vec<u8>, section_y: i8, palette: &[&str], packed_longs: Option<&[u64]>) {
     out.push(1);
-    push_nbt_str(&mut out, "Y");
+    push_nbt_str(out, "Y");
     out.push(section_y as u8);
     out.push(10);
-    push_nbt_str(&mut out, "block_states");
+    push_nbt_str(out, "block_states");
     out.push(9);
-    push_nbt_str(&mut out, "palette");
+    push_nbt_str(out, "palette");
     out.push(8);
     out.extend_from_slice(&(palette.len() as i32).to_be_bytes());
     for block in palette {
-        push_nbt_str(&mut out, block);
+        push_nbt_str(out, block);
     }
     if let Some(longs) = packed_longs {
         out.push(12);
-        push_nbt_str(&mut out, "data");
+        push_nbt_str(out, "data");
         out.extend_from_slice(&(longs.len() as i32).to_be_bytes());
         for &word in longs {
             out.extend_from_slice(&word.to_be_bytes());
@@ -102,8 +132,6 @@ pub fn build_chunk_nbt_with_section(
     }
     out.push(0);
     out.push(0);
-    out.push(0);
-    out
 }
 
 fn push_nbt_str(out: &mut Vec<u8>, s: &str) {

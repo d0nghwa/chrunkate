@@ -13,10 +13,10 @@ pub const TILE_PIXELS: usize = TILE_WIDTH * TILE_WIDTH;
 pub const RGBA_BYTES: usize = 4;
 pub const TILE_BYTES: usize = TILE_PIXELS * RGBA_BYTES;
 
-const SHADE_UPHILL_SCALE: u16 = 294;
-const SHADE_DOWNHILL_SCALE: u16 = 218;
-const SHADE_SHIFT: u32 = 8;
-const MAX_CHANNEL: u16 = u8::MAX as u16;
+const SHADE_UPHILL_SCALE: u32 = 255;
+const SHADE_FLAT_SCALE: u32 = 220;
+const SHADE_DOWNHILL_SCALE: u32 = 180;
+const SHADE_DIVISOR: u32 = 255;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct RegionTile {
@@ -26,8 +26,7 @@ pub struct RegionTile {
 
 pub fn render_region(mca_bytes: &[u8]) -> Result<RegionTile, CoreError> {
     let mut reader = McaReader::new(mca_bytes)?;
-    let mut pixels = vec![0u8; TILE_BYTES];
-    let mut heights = vec![UNSET_HEIGHT; TILE_PIXELS];
+    let mut surface = surface::SurfaceBuffers::new();
     let mut chunks = [ChunkMeta::default(); REGION_CHUNKS];
 
     for (slot, meta_slot) in chunks.iter_mut().enumerate() {
@@ -41,11 +40,14 @@ pub fn render_region(mca_bytes: &[u8]) -> Result<RegionTile, CoreError> {
         let chunk = parse_chunk(nbt, &header)?;
         validate_slot(slot, chunk.x_pos, chunk.z_pos)?;
         *meta_slot = chunk.meta;
-        write_chunk_surface(&chunk, slot, &mut pixels, &mut heights)?;
+        write_chunk_surface(&chunk, slot, &mut surface)?;
     }
 
-    apply_height_shading(&mut pixels, &heights);
-    Ok(RegionTile { pixels, chunks })
+    apply_height_shading(&mut surface.pixels, &surface.heights, &surface.is_water);
+    Ok(RegionTile {
+        pixels: surface.pixels,
+        chunks,
+    })
 }
 
 fn validate_slot(slot: usize, x_pos: i32, z_pos: i32) -> Result<(), CoreError> {
@@ -57,30 +59,42 @@ fn validate_slot(slot: usize, x_pos: i32, z_pos: i32) -> Result<(), CoreError> {
     Ok(())
 }
 
-fn apply_height_shading(pixels: &mut [u8], heights: &[i16]) {
-    for z in 1..TILE_WIDTH {
+fn apply_height_shading(pixels: &mut [u8], heights: &[i16], is_water: &[bool]) {
+    for z in 0..TILE_WIDTH {
         let row = z * TILE_WIDTH;
-        let north_row = (z - 1) * TILE_WIDTH;
         for x in 0..TILE_WIDTH {
             let idx = row + x;
             let current = heights[idx];
-            let north = heights[north_row + x];
-            if current == UNSET_HEIGHT || north == UNSET_HEIGHT {
+            if current == UNSET_HEIGHT || is_water[idx] {
                 continue;
             }
-            let scale = match current.cmp(&north) {
-                Ordering::Greater => SHADE_UPHILL_SCALE,
-                Ordering::Less => SHADE_DOWNHILL_SCALE,
-                Ordering::Equal => continue,
+            let north = if z == 0 {
+                UNSET_HEIGHT
+            } else {
+                heights[(z - 1) * TILE_WIDTH + x]
             };
-            scale_pixel(pixels, idx * RGBA_BYTES, scale);
+            let scale = shade_scale(current, north);
+            if scale != SHADE_UPHILL_SCALE {
+                scale_pixel(pixels, idx * RGBA_BYTES, scale);
+            }
         }
     }
 }
 
-fn scale_pixel(pixels: &mut [u8], offset: usize, scale: u16) {
+fn shade_scale(current: i16, north: i16) -> u32 {
+    if north == UNSET_HEIGHT {
+        return SHADE_FLAT_SCALE;
+    }
+    match current.cmp(&north) {
+        Ordering::Greater => SHADE_UPHILL_SCALE,
+        Ordering::Equal => SHADE_FLAT_SCALE,
+        Ordering::Less => SHADE_DOWNHILL_SCALE,
+    }
+}
+
+fn scale_pixel(pixels: &mut [u8], offset: usize, scale: u32) {
+    debug_assert!(scale <= SHADE_DIVISOR);
     for channel in &mut pixels[offset..offset + 3] {
-        let scaled = (u16::from(*channel) * scale) >> SHADE_SHIFT;
-        *channel = scaled.min(MAX_CHANNEL) as u8;
+        *channel = ((u32::from(*channel) * scale) / SHADE_DIVISOR) as u8;
     }
 }

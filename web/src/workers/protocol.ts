@@ -1,5 +1,7 @@
 import type { LevelInfo } from '../world/types';
 
+export type CompactRegionOutcome = 'unchanged' | 'delete_file' | 'write';
+
 export type WorkerRequest =
   | {
       readonly kind: 'parseLevel';
@@ -16,6 +18,12 @@ export type WorkerRequest =
       readonly kind: 'scanRegionMeta';
       readonly id: number;
       readonly bytes: ArrayBuffer;
+    }
+  | {
+      readonly kind: 'compactRegion';
+      readonly id: number;
+      readonly bytes: ArrayBuffer;
+      readonly deleteMask: Uint8Array;
     };
 
 export type WorkerResponse =
@@ -35,6 +43,14 @@ export type WorkerResponse =
       readonly kind: 'scanRegionMetaOk';
       readonly id: number;
       readonly metaBuffer: ArrayBuffer;
+    }
+  | {
+      readonly kind: 'compactRegionOk';
+      readonly id: number;
+      readonly outcome: CompactRegionOutcome;
+      readonly bytes: ArrayBuffer | null;
+      readonly deletedChunks: number;
+      readonly reclaimedBytes: number;
     }
   | {
       readonly kind: 'error';

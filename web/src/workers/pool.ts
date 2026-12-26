@@ -1,5 +1,5 @@
 import type { LevelInfo } from '../world/types';
-import type { WorkerRequest, WorkerResponse } from './protocol';
+import type { CompactRegionOutcome, WorkerRequest, WorkerResponse } from './protocol';
 
 const DEFAULT_CONCURRENCY = 4;
 const MAX_WORKERS = 8;
@@ -8,6 +8,13 @@ export interface RenderRegionResult {
   readonly lodBitmap: ImageBitmap;
   readonly fullBitmap: ImageBitmap | null;
   readonly metaBuffer: ArrayBuffer;
+}
+
+export interface CompactRegionResult {
+  readonly outcome: CompactRegionOutcome;
+  readonly bytes: ArrayBuffer | null;
+  readonly deletedChunks: number;
+  readonly reclaimedBytes: number;
 }
 
 interface QueuedTask {
@@ -83,6 +90,26 @@ export class WorkerPool {
         throw new Error(`Unexpected worker response kind: ${res.kind}`);
       }
       return res.metaBuffer;
+    });
+  }
+
+  compactRegion(bytes: ArrayBuffer, deleteMask: Uint8Array): Promise<CompactRegionResult> {
+    const request: WorkerRequest = {
+      kind: 'compactRegion',
+      id: this.nextRequestId++,
+      bytes,
+      deleteMask,
+    };
+    return this.enqueue(request, [bytes]).then((res) => {
+      if (res.kind !== 'compactRegionOk') {
+        throw new Error(`Unexpected worker response kind: ${res.kind}`);
+      }
+      return {
+        outcome: res.outcome,
+        bytes: res.bytes,
+        deletedChunks: res.deletedChunks,
+        reclaimedBytes: res.reclaimedBytes,
+      };
     });
   }
 

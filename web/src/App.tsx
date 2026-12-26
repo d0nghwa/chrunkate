@@ -16,6 +16,13 @@ import { type ScanProgress, ToolBar } from './ui/ToolBar';
 import { TopBar } from './ui/TopBar';
 import { formatDimensionLabel } from './ui/format';
 import { WorkerPool } from './workers/pool';
+import {
+  type ExportProgress,
+  type ExportSummary,
+  exportWorldToOpfsZip,
+  supportsOpfsExport,
+  triggerFileDownload,
+} from './world/exporter';
 import { FileListWorldSource, type RelativeFileLike } from './world/fileListSource';
 import type { DimensionListing, LevelInfo, WorldSource } from './world/types';
 
@@ -38,6 +45,8 @@ export function App({ onControllerReady }: AppProps) {
   const selectionRef = useRef<SelectionStore>(new SelectionStore());
   const openingRef = useRef(false);
   const scanningRef = useRef(false);
+  const exportingRef = useRef(false);
+  const exportUrlRef = useRef<string | null>(null);
 
   const [world, setWorld] = useState<LoadedWorld | null>(null);
   const [activeDimId, setActiveDimId] = useState<string | null>(null);
@@ -51,6 +60,8 @@ export function App({ onControllerReady }: AppProps) {
   const [filterCriteria, setFilterCriteria] = useState<FilterCriteria>(createDefaultFilterCriteria);
   const [filterMode, setFilterMode] = useState<MaskCombineMode>('replace');
   const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
+  const [exportProgress, setExportProgress] = useState<ExportProgress | null>(null);
+  const [exportSummary, setExportSummary] = useState<ExportSummary | null>(null);
   const [, setSelectionTick] = useState(0);
 
   useEffect(() => {
@@ -59,6 +70,10 @@ export function App({ onControllerReady }: AppProps) {
     return () => {
       pool.terminate();
       poolRef.current = null;
+      if (exportUrlRef.current) {
+        URL.revokeObjectURL(exportUrlRef.current);
+        exportUrlRef.current = null;
+      }
     };
   }, []);
 
@@ -125,7 +140,7 @@ export function App({ onControllerReady }: AppProps) {
 
   const handleInvert = useCallback(async () => {
     const controller = controllerRef.current;
-    if (!controller || !activeDimId || scanningRef.current) {
+    if (!controller || !activeDimId || scanningRef.current || exportingRef.current) {
       return;
     }
     scanningRef.current = true;
@@ -144,22 +159,26 @@ export function App({ onControllerReady }: AppProps) {
   }, [activeDimId]);
 
   const handleClear = useCallback(() => {
-    if (activeDimId) {
+    if (activeDimId && !exportingRef.current) {
       selectionRef.current.clearDimension(activeDimId);
     }
   }, [activeDimId]);
 
   const handleUndo = useCallback(() => {
-    selectionRef.current.undo();
+    if (!exportingRef.current) {
+      selectionRef.current.undo();
+    }
   }, []);
 
   const handleRedo = useCallback(() => {
-    selectionRef.current.redo();
+    if (!exportingRef.current) {
+      selectionRef.current.redo();
+    }
   }, []);
 
   const handleApplyFilter = useCallback(async () => {
     const controller = controllerRef.current;
-    if (!controller || !activeDimId || scanningRef.current) {
+    if (!controller || !activeDimId || scanningRef.current || exportingRef.current) {
       return;
     }
     scanningRef.current = true;
@@ -176,6 +195,32 @@ export function App({ onControllerReady }: AppProps) {
       setScanProgress(null);
     }
   }, [activeDimId, filterCriteria, filterMode]);
+
+  const handleExport = useCallback(async () => {
+    const pool = poolRef.current;
+    if (!world || !pool || exportingRef.current || scanningRef.current) {
+      return;
+    }
+    exportingRef.current = true;
+    setExportSummary(null);
+    setError(null);
+    try {
+      const { file, fileName, summary } = await exportWorldToOpfsZip({
+        source: world.source,
+        pool,
+        selection: selectionRef.current,
+        levelName: world.levelInfo.levelName,
+        onProgress: setExportProgress,
+      });
+      exportUrlRef.current = triggerFileDownload(file, fileName, exportUrlRef.current);
+      setExportSummary(summary);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      exportingRef.current = false;
+      setExportProgress(null);
+    }
+  }, [world]);
 
   useEffect(() => {
     if (!world) {
@@ -245,6 +290,8 @@ export function App({ onControllerReady }: AppProps) {
       setHover(null);
       setFilterOpen(false);
       setScanProgress(null);
+      setExportProgress(null);
+      setExportSummary(null);
       setActiveDimId(initialDim);
       setWorld({ source, levelInfo, dimensions });
     } catch (err: unknown) {
@@ -275,6 +322,9 @@ export function App({ onControllerReady }: AppProps) {
   );
 
   const selectedCount = activeDimId ? selectionRef.current.selectedCount(activeDimId) : 0;
+  const totalSelectedCount = selectionRef.current.totalSelectedCount();
+  const canExport = supportsOpfsExport();
+  const busy = scanProgress !== null || exportProgress !== null;
 
   return (
     <div className="app-shell">
@@ -293,9 +343,16 @@ export function App({ onControllerReady }: AppProps) {
         levelInfo={world?.levelInfo ?? null}
         dimensions={world?.dimensions ?? []}
         activeDimensionId={activeDimId}
+        totalSelectedCount={totalSelectedCount}
+        canExport={canExport}
+        exportBusy={busy}
+        exportProgress={exportProgress}
+        exportSummary={exportSummary}
         error={error}
         onOpenWorld={handleOpenWorld}
         onSelectDimension={setActiveDimId}
+        onExport={() => void handleExport()}
+        onDismissExportSummary={() => setExportSummary(null)}
         onDismissError={() => setError(null)}
       />
 

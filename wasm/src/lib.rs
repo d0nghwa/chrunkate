@@ -2,7 +2,8 @@ use std::mem;
 
 use chrunkate_core::map::render_region as render_region_core;
 use chrunkate_core::parse::{
-    ChunkMeta, LevelInfo, REGION_CHUNKS, parse_level_dat as parse_level_dat_core,
+    ChunkMeta, CompactOutcome, LevelInfo, MASK_BYTES, REGION_CHUNKS,
+    compact_region as compact_region_core, parse_level_dat as parse_level_dat_core,
     scan_region_meta as scan_region_meta_core,
 };
 use wasm_bindgen::prelude::*;
@@ -131,10 +132,81 @@ pub fn render_region(bytes: &[u8]) -> Result<JsRegionTile, JsError> {
     })
 }
 
+#[wasm_bindgen]
+pub struct JsCompactResult {
+    outcome: &'static str,
+    deleted_chunks: u32,
+    reclaimed_bytes: f64,
+    bytes: Vec<u8>,
+}
+
+#[wasm_bindgen]
+impl JsCompactResult {
+    #[wasm_bindgen(getter)]
+    pub fn outcome(&self) -> String {
+        self.outcome.to_owned()
+    }
+
+    #[wasm_bindgen(getter = deletedChunks)]
+    pub fn deleted_chunks(&self) -> u32 {
+        self.deleted_chunks
+    }
+
+    #[wasm_bindgen(getter = reclaimedBytes)]
+    pub fn reclaimed_bytes(&self) -> f64 {
+        self.reclaimed_bytes
+    }
+
+    #[wasm_bindgen(js_name = takeBytes)]
+    pub fn take_bytes(&mut self) -> Vec<u8> {
+        mem::take(&mut self.bytes)
+    }
+}
+
 #[wasm_bindgen(js_name = scanRegionMeta)]
 pub fn scan_region_meta(bytes: &[u8]) -> Result<Vec<u8>, JsError> {
     let chunks = scan_region_meta_core(bytes).map_err(|err| JsError::new(&err.to_string()))?;
     Ok(pack_chunk_meta(&chunks))
+}
+
+#[wasm_bindgen(js_name = compactRegion)]
+pub fn compact_region(bytes: &[u8], delete_mask: &[u8]) -> Result<JsCompactResult, JsError> {
+    let mask: &[u8; MASK_BYTES] = delete_mask.try_into().map_err(|_| {
+        JsError::new(&format!(
+            "Invalid delete mask length: expected {MASK_BYTES}, got {}",
+            delete_mask.len()
+        ))
+    })?;
+    let outcome = compact_region_core(bytes, mask).map_err(|err| JsError::new(&err.to_string()))?;
+    Ok(into_js_compact_result(outcome))
+}
+
+fn into_js_compact_result(outcome: CompactOutcome) -> JsCompactResult {
+    match outcome {
+        CompactOutcome::Unchanged => JsCompactResult {
+            outcome: "unchanged",
+            deleted_chunks: 0,
+            reclaimed_bytes: 0.0,
+            bytes: Vec::new(),
+        },
+        CompactOutcome::DeleteFile { deleted_chunks, .. } => JsCompactResult {
+            outcome: "delete_file",
+            deleted_chunks,
+            reclaimed_bytes: 0.0,
+            bytes: Vec::new(),
+        },
+        CompactOutcome::Write {
+            bytes,
+            deleted_chunks,
+            reclaimed_bytes,
+            ..
+        } => JsCompactResult {
+            outcome: "write",
+            deleted_chunks,
+            reclaimed_bytes: reclaimed_bytes as f64,
+            bytes,
+        },
+    }
 }
 
 pub fn pack_chunk_meta(chunks: &[ChunkMeta; REGION_CHUNKS]) -> Vec<u8> {
@@ -193,5 +265,21 @@ mod tests {
 
         let scanned = scan_region_meta_core(mca).expect("fixture region should scan");
         assert_eq!(pack_chunk_meta(&scanned), packed);
+    }
+
+    #[test]
+    fn maps_compact_outcomes_cleanly() {
+        let mca = include_bytes!("../../core/tests/fixtures/region_r.-2.-2.mca");
+        let unchanged = into_js_compact_result(
+            compact_region_core(mca, &[0u8; MASK_BYTES]).expect("unchanged compact"),
+        );
+        assert_eq!(unchanged.outcome, "unchanged");
+        assert_eq!(unchanged.deleted_chunks, 0);
+
+        let all_deleted = into_js_compact_result(
+            compact_region_core(mca, &[0xFFu8; MASK_BYTES]).expect("delete-all compact"),
+        );
+        assert_eq!(all_deleted.outcome, "delete_file");
+        assert_eq!(all_deleted.deleted_chunks, 344);
     }
 }

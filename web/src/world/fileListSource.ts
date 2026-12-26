@@ -1,5 +1,6 @@
 import {
   type DimensionListing,
+  type ExportFileEntry,
   type RegionBounds,
   type RegionCoord,
   type RegionKey,
@@ -38,6 +39,7 @@ export class FileListWorldSource implements WorldSource {
   private readonly hasDimensionsDir: boolean;
   private readonly dimensions: DimensionListing[];
   private readonly regionFiles = new Map<string, RelativeFileLike>();
+  private readonly exportFiles: ExportFileEntry[] = [];
 
   constructor(files: Iterable<RelativeFileLike>) {
     let levelFile: RelativeFileLike | null = null;
@@ -46,6 +48,9 @@ export class FileListWorldSource implements WorldSource {
 
     for (const file of files) {
       const relPath = stripRootSegment(file.webkitRelativePath);
+      if (relPath && file instanceof Blob) {
+        this.exportFiles.push({ relativePath: relPath, file });
+      }
       if (relPath === LEVEL_FILENAME) {
         levelFile = file;
         continue;
@@ -83,6 +88,10 @@ export class FileListWorldSource implements WorldSource {
       throw new Error(`Region not found in index: ${mapKey}`);
     }
     return file.arrayBuffer();
+  }
+
+  listExportFiles(): readonly ExportFileEntry[] {
+    return this.exportFiles;
   }
 
   private indexRegionFile(

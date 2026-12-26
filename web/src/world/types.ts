@@ -38,10 +38,16 @@ export interface LevelInfo {
   readonly lastPlayed: number | null;
 }
 
+export interface ExportFileEntry {
+  readonly relativePath: string;
+  readonly file: Blob;
+}
+
 export interface WorldSource {
   readLevelDat(): Promise<ArrayBuffer>;
   listDimensions(): Promise<DimensionListing[]>;
   readRegion(dimensionId: string, rx: number, rz: number): Promise<ArrayBuffer>;
+  listExportFiles(): readonly ExportFileEntry[];
 }
 
 export function regionKey(rx: number, rz: number): RegionKey {

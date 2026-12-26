@@ -126,18 +126,127 @@ fn applies_invisible_skip_height_shading_and_water_depth() {
     let neutral = pixel_at(&tile.pixels, 0, 0);
     let uphill = pixel_at(&tile.pixels, 0, 1);
     let downhill = pixel_at(&tile.pixels, 0, 2);
-    assert_eq!(neutral, [127, 178, 56, OPAQUE_ALPHA]);
-    assert!(uphill[0] > neutral[0] && uphill[1] > neutral[1] && uphill[2] > neutral[2]);
-    assert!(downhill[0] < neutral[0] && downhill[1] < neutral[1] && downhill[2] < neutral[2]);
-    assert_eq!(uphill[3], OPAQUE_ALPHA);
-    assert_eq!(downhill[3], OPAQUE_ALPHA);
+    assert_eq!(neutral, [109, 153, 48, OPAQUE_ALPHA]);
+    assert_eq!(uphill, [127, 178, 56, OPAQUE_ALPHA]);
+    assert_eq!(downhill, [89, 125, 39, OPAQUE_ALPHA]);
 
     let shallow_water = pixel_at(&tile.pixels, 0, 4);
     let deep_water = pixel_at(&tile.pixels, 0, 6);
-    assert_eq!(shallow_water[3], OPAQUE_ALPHA);
-    assert_eq!(deep_water[3], OPAQUE_ALPHA);
-    assert!(shallow_water[2] > shallow_water[0]);
-    assert!(deep_water[2] < shallow_water[2]);
+    assert_eq!(shallow_water, [78, 122, 232, OPAQUE_ALPHA]);
+    assert_eq!(deep_water, [36, 58, 168, OPAQUE_ALPHA]);
+}
+
+#[test]
+fn shades_bright_snow_calcite_sand_and_ice_without_overflow() {
+    let palette = [
+        "minecraft:air",
+        "minecraft:snow_block",
+        "minecraft:calcite",
+        "minecraft:sand",
+        "minecraft:ice",
+    ];
+    let mut longs = [0u64; SECTION_LONGS_4BIT];
+    for (x, block_idx) in [(0, 1u64), (1, 2), (2, 3), (3, 4)] {
+        set_block_4bit(&mut longs, x, 2, 0, block_idx);
+        set_block_4bit(&mut longs, x, 3, 1, block_idx);
+        set_block_4bit(&mut longs, x, 1, 2, block_idx);
+    }
+
+    let nbt = common::build_chunk_nbt_with_section(
+        DV_26_4_1,
+        0,
+        0,
+        "status",
+        "minecraft:full",
+        0,
+        &palette,
+        Some(&longs),
+    );
+    let mca = common::build_mca(&[(0, 1000, COMPRESSION_NONE, &nbt)]);
+    let tile = render_region(&mca).expect("bright block render succeeds");
+
+    assert_eq!(pixel_at(&tile.pixels, 0, 0), [220, 220, 220, OPAQUE_ALPHA]);
+    assert_eq!(pixel_at(&tile.pixels, 0, 1), [255, 255, 255, OPAQUE_ALPHA]);
+    assert_eq!(pixel_at(&tile.pixels, 0, 2), [180, 180, 180, OPAQUE_ALPHA]);
+
+    assert_eq!(pixel_at(&tile.pixels, 1, 0), [200, 200, 196, OPAQUE_ALPHA]);
+    assert_eq!(pixel_at(&tile.pixels, 1, 1), [232, 232, 228, OPAQUE_ALPHA]);
+    assert_eq!(pixel_at(&tile.pixels, 1, 2), [163, 163, 160, OPAQUE_ALPHA]);
+
+    assert_eq!(pixel_at(&tile.pixels, 2, 1), [247, 233, 163, OPAQUE_ALPHA]);
+    assert_eq!(pixel_at(&tile.pixels, 3, 1), [160, 160, 255, OPAQUE_ALPHA]);
+}
+
+#[test]
+fn skips_modern_ground_clutter_without_gray_speckles_or_height_bumps() {
+    let palette = [
+        "minecraft:air",
+        "minecraft:grass_block",
+        "minecraft:leaf_litter",
+        "minecraft:cobweb",
+        "minecraft:bush",
+        "minecraft:rail",
+        "minecraft:wildflowers",
+        "minecraft:short_dry_grass",
+    ];
+    let mut longs = [0u64; SECTION_LONGS_4BIT];
+    for (z, clutter_idx) in (0usize..6).zip(2u64..8) {
+        set_block_4bit(&mut longs, 0, 4, z, 1);
+        set_block_4bit(&mut longs, 0, 5, z, clutter_idx);
+    }
+
+    let nbt = common::build_chunk_nbt_with_section(
+        DV_26_4_1,
+        0,
+        0,
+        "status",
+        "minecraft:full",
+        0,
+        &palette,
+        Some(&longs),
+    );
+    let mca = common::build_mca(&[(0, 1000, COMPRESSION_NONE, &nbt)]);
+    let tile = render_region(&mca).expect("clutter render succeeds");
+
+    for z in 0..6 {
+        assert_eq!(
+            pixel_at(&tile.pixels, 0, z),
+            [109, 153, 48, OPAQUE_ALPHA],
+            "clutter at z={z} should render flat underlying grass"
+        );
+    }
+}
+
+#[test]
+fn water_skips_slope_shading_and_finalizes_across_uniform_air_section() {
+    let top_palette = ["minecraft:air", "minecraft:grass_block", "minecraft:water"];
+    let mut top_longs = [0u64; SECTION_LONGS_4BIT];
+    set_block_4bit(&mut top_longs, 0, 5, 0, 1);
+    set_block_4bit(&mut top_longs, 0, 4, 1, 2);
+    set_block_4bit(&mut top_longs, 0, 5, 2, 1);
+    set_block_4bit(&mut top_longs, 1, 0, 0, 2);
+
+    let air_palette = ["minecraft:air"];
+    let water_palette = ["minecraft:water"];
+
+    let nbt = common::build_chunk_nbt_with_sections(
+        DV_26_4_1,
+        0,
+        0,
+        "status",
+        "minecraft:full",
+        &[
+            (2, &top_palette, Some(&top_longs)),
+            (1, &air_palette, None),
+            (0, &water_palette, None),
+        ],
+    );
+    let mca = common::build_mca(&[(0, 1000, COMPRESSION_NONE, &nbt)]);
+    let tile = render_region(&mca).expect("multi-section water render succeeds");
+
+    assert_eq!(pixel_at(&tile.pixels, 0, 1), [78, 122, 232, OPAQUE_ALPHA]);
+    assert_eq!(pixel_at(&tile.pixels, 0, 2), [127, 178, 56, OPAQUE_ALPHA]);
+    assert_eq!(pixel_at(&tile.pixels, 1, 0), [78, 122, 232, OPAQUE_ALPHA]);
 }
 
 #[test]

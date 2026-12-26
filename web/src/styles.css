@@ -191,6 +191,20 @@ body,
   max-width: 520px;
 }
 
+.status-banner {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px 4px 10px;
+  border-radius: 6px;
+  background: rgba(22, 101, 52, 0.25);
+  border: 1px solid rgba(134, 239, 172, 0.35);
+  color: var(--ok-text);
+  max-width: 560px;
+}
+
+.status-text,
 .error-text {
   overflow: hidden;
   text-overflow: ellipsis;

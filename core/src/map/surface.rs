@@ -1,6 +1,6 @@
 use crate::error::CoreError;
 use crate::map::palette::{BlockKind, BlockVisual, classify_block, tint_water};
-use crate::map::{REGION_CHUNKS_SIDE, RGBA_BYTES, TILE_WIDTH};
+use crate::map::{REGION_CHUNKS_SIDE, RGBA_BYTES, TILE_BYTES, TILE_PIXELS, TILE_WIDTH};
 use crate::parse::{CHUNK_WIDTH, ParsedChunk, SectionBlocks};
 
 pub const UNSET_HEIGHT: i16 = i16::MIN;
@@ -8,6 +8,22 @@ pub const UNSET_HEIGHT: i16 = i16::MIN;
 const CHUNK_COLUMNS: usize = CHUNK_WIDTH * CHUNK_WIDTH;
 const TOP_LOCAL_Y: i16 = (CHUNK_WIDTH - 1) as i16;
 const OPAQUE_ALPHA: u8 = 255;
+
+pub(crate) struct SurfaceBuffers {
+    pub pixels: Vec<u8>,
+    pub heights: Vec<i16>,
+    pub is_water: Vec<bool>,
+}
+
+impl SurfaceBuffers {
+    pub fn new() -> Self {
+        Self {
+            pixels: vec![0u8; TILE_BYTES],
+            heights: vec![UNSET_HEIGHT; TILE_PIXELS],
+            is_water: vec![false; TILE_PIXELS],
+        }
+    }
+}
 
 struct ColumnState {
     resolved: [bool; CHUNK_COLUMNS],
@@ -88,24 +104,31 @@ impl ColumnState {
     }
 }
 
-pub fn write_chunk_surface(
+pub(crate) fn write_chunk_surface(
     chunk: &ParsedChunk<'_>,
     slot: usize,
-    pixels: &mut [u8],
-    heights: &mut [i16],
+    surface: &mut SurfaceBuffers,
 ) -> Result<(), CoreError> {
     let mut state = ColumnState::new();
     let mut order: Vec<usize> = (0..chunk.sections.len()).collect();
     order.sort_unstable_by(|&a, &b| chunk.sections[b].y.cmp(&chunk.sections[a].y));
 
+    let mut prev_section_y: Option<i8> = None;
     for idx in order {
         if state.remaining == 0 {
             break;
         }
-        scan_section(&chunk.sections[idx], &mut state)?;
+        let section = &chunk.sections[idx];
+        if let Some(prev_y) = prev_section_y
+            && i16::from(prev_y) - i16::from(section.y) > 1
+        {
+            state.finalize_open_water();
+        }
+        scan_section(section, &mut state)?;
+        prev_section_y = Some(section.y);
     }
     state.finalize_open_water();
-    blit_chunk(slot, &state, pixels, heights);
+    blit_chunk(slot, &state, surface);
     Ok(())
 }
 
@@ -118,7 +141,10 @@ fn scan_section(section: &SectionBlocks<'_>, state: &mut ColumnState) -> Result<
     let base_y = i16::from(section.y) * CHUNK_WIDTH as i16;
     if visuals.len() == 1 {
         return match visuals[0].kind {
-            BlockKind::Air => Ok(()),
+            BlockKind::Air => {
+                state.finalize_open_water();
+                Ok(())
+            }
             BlockKind::Solid => {
                 state.fill_uniform_solid(base_y + TOP_LOCAL_Y, visuals[0].rgb);
                 Ok(())
@@ -173,7 +199,7 @@ fn scan_uniform_water(base_y: i16, state: &mut ColumnState) {
     }
 }
 
-fn blit_chunk(slot: usize, state: &ColumnState, pixels: &mut [u8], heights: &mut [i16]) {
+fn blit_chunk(slot: usize, state: &ColumnState, surface: &mut SurfaceBuffers) {
     let origin_x = (slot % REGION_CHUNKS_SIDE) * CHUNK_WIDTH;
     let origin_z = (slot / REGION_CHUNKS_SIDE) * CHUNK_WIDTH;
     for local_z in 0..CHUNK_WIDTH {
@@ -184,13 +210,14 @@ fn blit_chunk(slot: usize, state: &ColumnState, pixels: &mut [u8], heights: &mut
                 continue;
             }
             let tile_idx = row_offset + local_x;
-            heights[tile_idx] = state.surface_y[col];
+            surface.heights[tile_idx] = state.surface_y[col];
+            surface.is_water[tile_idx] = state.water_surface_y[col] != UNSET_HEIGHT;
             let px = tile_idx * RGBA_BYTES;
             let [r, g, b] = state.surface_rgb[col];
-            pixels[px] = r;
-            pixels[px + 1] = g;
-            pixels[px + 2] = b;
-            pixels[px + 3] = OPAQUE_ALPHA;
+            surface.pixels[px] = r;
+            surface.pixels[px + 1] = g;
+            surface.pixels[px + 2] = b;
+            surface.pixels[px + 3] = OPAQUE_ALPHA;
         }
     }
 }
