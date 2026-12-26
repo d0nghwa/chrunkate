@@ -11,6 +11,11 @@ export type WorkerRequest =
       readonly id: number;
       readonly bytes: ArrayBuffer;
       readonly wantFull: boolean;
+    }
+  | {
+      readonly kind: 'scanRegionMeta';
+      readonly id: number;
+      readonly bytes: ArrayBuffer;
     };
 
 export type WorkerResponse =
@@ -24,6 +29,11 @@ export type WorkerResponse =
       readonly id: number;
       readonly lodBitmap: ImageBitmap;
       readonly fullBitmap: ImageBitmap | null;
+      readonly metaBuffer: ArrayBuffer;
+    }
+  | {
+      readonly kind: 'scanRegionMetaOk';
+      readonly id: number;
       readonly metaBuffer: ArrayBuffer;
     }
   | {

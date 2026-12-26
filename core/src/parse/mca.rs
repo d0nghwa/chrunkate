@@ -70,7 +70,7 @@ pub struct McaReader<'a> {
 
 impl<'a> McaReader<'a> {
     pub fn new(bytes: &'a [u8]) -> Result<Self, CoreError> {
-        if bytes.len() < HEADER_BYTES {
+        if !bytes.is_empty() && bytes.len() < HEADER_BYTES {
             return Err(CoreError::TruncatedHeader {
                 actual: bytes.len(),
                 expected: HEADER_BYTES,
@@ -84,6 +84,9 @@ impl<'a> McaReader<'a> {
 
     pub fn slot_header(&self, slot: usize) -> Option<SlotHeader> {
         assert!(slot < REGION_CHUNKS);
+        if self.bytes.is_empty() {
+            return None;
+        }
         let loc_offset = slot * ENTRY_BYTES;
         let loc_raw = read_u32_be(self.bytes, loc_offset);
         if loc_raw == 0 {

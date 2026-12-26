@@ -5,6 +5,7 @@ core/target/
 target/
 web/dist/
 web/src/wasm/pkg/
+web/.vitest/
 
 # Environment.
 web/node_modules/

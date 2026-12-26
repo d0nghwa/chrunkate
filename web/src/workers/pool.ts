@@ -72,6 +72,20 @@ export class WorkerPool {
     });
   }
 
+  scanRegionMeta(bytes: ArrayBuffer): Promise<ArrayBuffer> {
+    const request: WorkerRequest = {
+      kind: 'scanRegionMeta',
+      id: this.nextRequestId++,
+      bytes,
+    };
+    return this.enqueue(request, [bytes]).then((res) => {
+      if (res.kind !== 'scanRegionMetaOk') {
+        throw new Error(`Unexpected worker response kind: ${res.kind}`);
+      }
+      return res.metaBuffer;
+    });
+  }
+
   terminate(): void {
     if (this.terminated) {
       return;

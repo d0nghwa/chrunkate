@@ -134,4 +134,24 @@ describe('WorkerPool + WASM integration', () => {
       res.fullBitmap?.close();
     }
   });
+
+  it('scans region metadata via scanRegionMeta identically to renderRegion', async () => {
+    const pool = createPool(2);
+    const [scanBytes, renderBytes] = await Promise.all([
+      fetchFixtureBytes(FIXTURE_REGION_NEG2_NEG2_URL),
+      fetchFixtureBytes(FIXTURE_REGION_NEG2_NEG2_URL),
+    ]);
+
+    const [scannedBuf, rendered] = await Promise.all([
+      pool.scanRegionMeta(scanBytes),
+      pool.renderRegion(renderBytes, false),
+    ]);
+
+    try {
+      expect(new Uint8Array(scannedBuf)).toEqual(new Uint8Array(rendered.metaBuffer));
+    } finally {
+      rendered.lodBitmap.close();
+      rendered.fullBitmap?.close();
+    }
+  });
 });

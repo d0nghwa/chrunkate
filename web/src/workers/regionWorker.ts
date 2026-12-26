@@ -1,4 +1,8 @@
-import initWasm, { parseLevelDat, renderRegion } from '../wasm/pkg/chrunkate_wasm';
+import initWasm, {
+  parseLevelDat,
+  renderRegion,
+  scanRegionMeta,
+} from '../wasm/pkg/chrunkate_wasm';
 import wasmUrl from '../wasm/pkg/chrunkate_wasm_bg.wasm?url';
 import { LOD_TILE_SIZE, type LevelInfo, REGION_BLOCKS } from '../world/types';
 import type { WorkerRequest, WorkerResponse } from './protocol';
@@ -26,6 +30,9 @@ async function handleRequest(request: WorkerRequest): Promise<void> {
         return;
       case 'renderRegion':
         await postRenderedRegion(request.id, request.bytes, request.wantFull);
+        return;
+      case 'scanRegionMeta':
+        postScannedRegionMeta(request.id, request.bytes);
         return;
     }
   } catch (err: unknown) {
@@ -92,6 +99,13 @@ async function postRenderedRegion(
     metaBuffer,
   };
   workerScope.postMessage(response, transfer);
+}
+
+function postScannedRegionMeta(id: number, bytes: ArrayBuffer): void {
+  const metaBytes = scanRegionMeta(new Uint8Array(bytes));
+  const metaBuffer = toOwnedArrayBuffer(metaBytes);
+  const response: WorkerResponse = { kind: 'scanRegionMetaOk', id, metaBuffer };
+  workerScope.postMessage(response, [metaBuffer]);
 }
 
 function toOwnedArrayBuffer(view: Uint8Array): ArrayBuffer {

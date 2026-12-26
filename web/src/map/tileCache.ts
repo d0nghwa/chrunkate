@@ -10,7 +10,7 @@ export interface TileImage {
 }
 
 export interface CachedRegionTile<TImage extends TileImage = ImageBitmap> {
-  lodBitmap: TImage;
+  lodBitmap: TImage | null;
   fullBitmap: TImage | null;
   meta: ChunkMetaView;
 }
@@ -41,7 +41,26 @@ export class TileCache<TImage extends TileImage = ImageBitmap> {
   }
 
   lodCount(): number {
-    return this.tiles.size;
+    let count = 0;
+    for (const entry of this.tiles.values()) {
+      if (entry.lodBitmap !== null) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  setMeta(key: RegionKey, metaBuffer: ArrayBuffer): CachedRegionTile<TImage> {
+    this.errors.delete(key);
+    const meta = new ChunkMetaView(metaBuffer);
+    const existing = this.tiles.get(key);
+    if (existing) {
+      existing.meta = meta;
+      return existing;
+    }
+    const entry: CachedRegionTile<TImage> = { lodBitmap: null, fullBitmap: null, meta };
+    this.tiles.set(key, entry);
+    return entry;
   }
 
   setTile(
@@ -56,7 +75,7 @@ export class TileCache<TImage extends TileImage = ImageBitmap> {
     const existing = this.tiles.get(key);
 
     if (existing) {
-      existing.lodBitmap.close();
+      existing.lodBitmap?.close();
       existing.lodBitmap = lodBitmap;
       existing.meta = meta;
       if (fullBitmap !== null) {
@@ -115,7 +134,7 @@ export class TileCache<TImage extends TileImage = ImageBitmap> {
 
   dispose(): void {
     for (const entry of this.tiles.values()) {
-      entry.lodBitmap.close();
+      entry.lodBitmap?.close();
       entry.fullBitmap?.close();
     }
     this.tiles.clear();

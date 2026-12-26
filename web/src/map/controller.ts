@@ -1,7 +1,19 @@
+import {
+  MASK_BYTES,
+  type SelectMode,
+  type SelectionStore,
+} from '../edit/selectionStore';
+import {
+  type ChunkCoord,
+  brushStampChunks,
+  circleChunks,
+  lineChunks,
+  rectChunks,
+} from '../edit/shapes';
 import { RegionLoader } from '../workers/loader';
 import type { WorkerPool } from '../workers/pool';
 import type { RegionRequest } from '../workers/scheduler';
-import { chunkSlot } from '../world/chunkMeta';
+import { type ChunkMetaView, chunkSlot } from '../world/chunkMeta';
 import {
   CHUNK_WIDTH,
   type DimensionListing,
@@ -32,6 +44,9 @@ const HOVER_OUTLINE_MIN_CHUNK_PX = 4;
 const PREFETCH_RING_REGIONS = 1;
 const WHEEL_ZOOM_SENSITIVITY = 0.0015;
 const SPAWN_MARKER_RADIUS_PX = 7;
+const MAX_CIRCLE_PREVIEW_CHUNKS = 4096;
+const BITS_PER_BYTE = 8;
+const MIDDLE_MOUSE_BUTTON = 1;
 
 export const BACKGROUND_COLOR = '#12151a';
 const LOADING_TILE_COLOR = '#1b2029';
@@ -40,7 +55,14 @@ const REGION_GRID_COLOR = 'rgba(255, 255, 255, 0.16)';
 const CHUNK_GRID_COLOR = 'rgba(255, 255, 255, 0.08)';
 const HOVER_CHUNK_COLOR = 'rgba(255, 255, 255, 0.85)';
 const EXTERNAL_CHUNK_COLOR = 'rgba(245, 158, 11, 0.45)';
+const SELECTION_FILL_COLOR = 'rgba(239, 68, 68, 0.42)';
+const PREVIEW_ADD_FILL = 'rgba(239, 68, 68, 0.25)';
+const PREVIEW_ADD_STROKE = 'rgba(248, 113, 113, 0.95)';
+const PREVIEW_REMOVE_FILL = 'rgba(59, 130, 246, 0.25)';
+const PREVIEW_REMOVE_STROKE = 'rgba(96, 165, 250, 0.95)';
 const SPAWN_COLOR = '#ef4444';
+
+export type MapTool = 'pan' | 'square' | 'circle' | 'brush';
 
 export interface SpawnMarker {
   readonly x: number;
@@ -76,16 +98,27 @@ export interface HoverChunkInfo {
 
 export interface MapControllerOptions {
   readonly maxFullTiles?: number;
+  readonly selection?: SelectionStore;
   readonly onCursorBlockChange?: (block: CursorBlock | null) => void;
   readonly onHoverChunkChange?: (hover: HoverChunkInfo | null) => void;
 }
 
+type DragAction =
+  | { readonly kind: 'pan' }
+  | { readonly kind: 'square'; readonly anchor: ChunkCoord; current: ChunkCoord; readonly mode: SelectMode }
+  | { readonly kind: 'circle'; readonly center: ChunkCoord; edge: ChunkCoord; readonly mode: SelectMode }
+  | { readonly kind: 'brush'; last: ChunkCoord; readonly mode: SelectMode };
+
 export class MapController {
   private readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
+  private readonly source: WorldSource;
+  private readonly pool: WorkerPool;
   private readonly loader: RegionLoader;
   private readonly caches = new Map<string, TileCache>();
   private readonly maxFullTiles: number;
+  private readonly selection: SelectionStore | null;
+  private readonly unsubscribeSelection: (() => void) | null;
   private readonly onCursorBlockChange: ((block: CursorBlock | null) => void) | undefined;
   private readonly onHoverChunkChange: ((hover: HoverChunkInfo | null) => void) | undefined;
   private readonly resizeObserver: ResizeObserver;
@@ -98,10 +131,15 @@ export class MapController {
   private viewportHeight = 0;
   private dpr = 1;
   private rafId: number | null = null;
+  private tool: MapTool = 'pan';
+  private selectMode: SelectMode = 'add';
+  private brushRadius = 1;
+  private spacePan = false;
   private activePointerId: number | null = null;
+  private dragAction: DragAction | null = null;
   private lastPointerX = 0;
   private lastPointerY = 0;
-  private hoveredChunk: { cx: number; cz: number } | null = null;
+  private hoveredChunk: ChunkCoord | null = null;
   private lastHoverSignature: string | null = null;
   private disposed = false;
 
@@ -117,7 +155,13 @@ export class MapController {
     }
     this.canvas = canvas;
     this.ctx = ctx;
+    this.source = source;
+    this.pool = pool;
     this.maxFullTiles = options.maxFullTiles ?? DEFAULT_MAX_FULL_TILES;
+    this.selection = options.selection ?? null;
+    this.unsubscribeSelection = this.selection
+      ? this.selection.subscribe(() => this.requestRender())
+      : null;
     this.onCursorBlockChange = options.onCursorBlockChange;
     this.onHoverChunkChange = options.onHoverChunkChange;
     this.loader = new RegionLoader(source, pool, {
@@ -149,6 +193,7 @@ export class MapController {
     this.resizeObserver = new ResizeObserver(() => this.syncCanvasSize());
     this.resizeObserver.observe(canvas);
     this.syncCanvasSize();
+    this.syncCursorClass();
     this.bindInputListeners();
   }
 
@@ -157,6 +202,7 @@ export class MapController {
     spawn: SpawnMarker | null = null,
     initialCamera?: CameraState,
   ): void {
+    this.cancelActiveDrag();
     this.dimension = dimension;
     this.spawn = spawn;
     this.clearHover();
@@ -167,6 +213,132 @@ export class MapController {
     this.camera = initialCamera ?? this.initialCamera(dimension, spawn);
     this.scheduleViewport();
     this.requestRender();
+  }
+
+  setTool(tool: MapTool): void {
+    if (this.tool === tool) {
+      return;
+    }
+    this.cancelActiveDrag();
+    this.tool = tool;
+    this.syncCursorClass();
+    this.requestRender();
+  }
+
+  setSelectMode(mode: SelectMode): void {
+    if (this.selectMode === mode) {
+      return;
+    }
+    this.selectMode = mode;
+    this.requestRender();
+  }
+
+  setBrushRadius(radius: number): void {
+    if (!Number.isInteger(radius) || radius < 1) {
+      throw new RangeError(`Brush radius must be an integer >= 1, got ${radius}`);
+    }
+    if (this.brushRadius === radius) {
+      return;
+    }
+    this.brushRadius = radius;
+    this.requestRender();
+  }
+
+  setSpacePan(active: boolean): void {
+    if (this.spacePan === active) {
+      return;
+    }
+    this.spacePan = active;
+    this.syncCursorClass();
+  }
+
+  cancelActiveDrag(): void {
+    if (this.dragAction?.kind === 'brush') {
+      this.selection?.cancelBatch();
+    }
+    const pointerId = this.activePointerId;
+    this.activePointerId = null;
+    this.dragAction = null;
+    if (pointerId !== null && this.canvas.hasPointerCapture(pointerId)) {
+      this.canvas.releasePointerCapture(pointerId);
+    }
+    this.canvas.classList.remove('dragging');
+    this.requestRender();
+  }
+
+  async ensureDimensionMeta(
+    onProgress?: (scanned: number, total: number) => void,
+  ): Promise<ReadonlyMap<RegionKey, ChunkMetaView>> {
+    const dimension = this.dimension;
+    const cache = this.activeCache();
+    if (!dimension || !cache) {
+      return new Map();
+    }
+
+    const total = dimension.regions.size;
+    const missing: { key: RegionKey; rx: number; rz: number }[] = [];
+    for (const [key, coord] of dimension.regions) {
+      const cachedErr = cache.getError(key);
+      if (cachedErr !== undefined) {
+        throw new Error(`Region r.${coord.rx}.${coord.rz}.mca: ${cachedErr}`);
+      }
+      if (!cache.get(key)) {
+        missing.push({ key, rx: coord.rx, rz: coord.rz });
+      }
+    }
+
+    let completed = total - missing.length;
+    onProgress?.(completed, total);
+
+    let nextIndex = 0;
+    let firstError: Error | null = null;
+    const workerCount = Math.min(this.pool.size, missing.length);
+    const workers = Array.from({ length: workerCount }, async () => {
+      while (nextIndex < missing.length && firstError === null) {
+        if (this.disposed || this.dimension?.id !== dimension.id) {
+          firstError ??= new Error('Dimension changed while scanning metadata');
+          return;
+        }
+        const item = missing[nextIndex++];
+        if (!item) {
+          return;
+        }
+        try {
+          const bytes = await this.source.readRegion(dimension.id, item.rx, item.rz);
+          if (firstError !== null || this.disposed || this.dimension?.id !== dimension.id) {
+            return;
+          }
+          const metaBuffer = await this.pool.scanRegionMeta(bytes);
+          if (!this.disposed && this.dimension?.id === dimension.id) {
+            cache.setMeta(item.key, metaBuffer);
+          }
+          if (firstError === null) {
+            completed += 1;
+            onProgress?.(completed, total);
+          }
+        } catch (err: unknown) {
+          const message = err instanceof Error ? err.message : String(err);
+          if (!this.disposed && this.dimension?.id === dimension.id) {
+            cache.setError(item.key, message);
+          }
+          firstError ??= new Error(`Region r.${item.rx}.${item.rz}.mca: ${message}`);
+          return;
+        }
+      }
+    });
+    await Promise.all(workers);
+    if (firstError !== null) {
+      throw firstError;
+    }
+
+    const metas = new Map<RegionKey, ChunkMetaView>();
+    for (const key of dimension.regions.keys()) {
+      const entry = cache.get(key);
+      if (entry) {
+        metas.set(key, entry.meta);
+      }
+    }
+    return metas;
   }
 
   getCamera(): CameraState {
@@ -198,6 +370,8 @@ export class MapController {
       return;
     }
     this.disposed = true;
+    this.cancelActiveDrag();
+    this.unsubscribeSelection?.();
     this.unbindInputListeners();
     this.resizeObserver.disconnect();
     if (this.rafId !== null) {
@@ -224,6 +398,11 @@ export class MapController {
       return { centerX: spawn.x, centerZ: spawn.z, pxPerBlock: DEFAULT_PX_PER_BLOCK };
     }
     return fitBoundsCamera(dimension.bounds, this.viewportWidth, this.viewportHeight);
+  }
+
+  private syncCursorClass(): void {
+    const selecting = this.tool !== 'pan' && !this.spacePan;
+    this.canvas.classList.toggle('tool-select', selecting);
   }
 
   private syncCanvasSize(): void {
@@ -263,18 +442,79 @@ export class MapController {
   }
 
   private readonly onPointerDown = (event: PointerEvent): void => {
-    if (event.button !== 0 || this.activePointerId !== null) {
+    if (this.activePointerId !== null) {
       return;
     }
-    this.activePointerId = event.pointerId;
-    this.lastPointerX = event.clientX;
-    this.lastPointerY = event.clientY;
-    this.canvas.setPointerCapture(event.pointerId);
-    this.canvas.classList.add('dragging');
+    const wantsPan =
+      event.button === MIDDLE_MOUSE_BUTTON ||
+      (event.button === 0 && (this.tool === 'pan' || this.spacePan || !this.selection));
+
+    if (wantsPan) {
+      this.startPan(event);
+      return;
+    }
+    if (event.button !== 0 || !this.dimension || !this.selection) {
+      return;
+    }
+    this.startSelectionDrag(event);
   };
 
+  private startPan(event: PointerEvent): void {
+    this.activePointerId = event.pointerId;
+    this.dragAction = { kind: 'pan' };
+    this.lastPointerX = event.clientX;
+    this.lastPointerY = event.clientY;
+    this.canvas.classList.add('dragging');
+    this.capturePointer(event);
+  }
+
+  private startSelectionDrag(event: PointerEvent): void {
+    const chunk = this.clientToChunk(event.clientX, event.clientY);
+    const mode: SelectMode = event.altKey ? flipSelectMode(this.selectMode) : this.selectMode;
+    this.activePointerId = event.pointerId;
+
+    switch (this.tool) {
+      case 'square':
+        this.dragAction = { kind: 'square', anchor: chunk, current: chunk, mode };
+        this.requestRender();
+        break;
+      case 'circle':
+        this.dragAction = { kind: 'circle', center: chunk, edge: chunk, mode };
+        this.requestRender();
+        break;
+      case 'brush':
+        if (this.dimension && this.selection) {
+          this.selection.beginBatch(this.dimension.id);
+          this.stampBrushAt(chunk, mode);
+          this.dragAction = { kind: 'brush', last: chunk, mode };
+        }
+        break;
+      case 'pan':
+        this.activePointerId = null;
+        return;
+    }
+    this.capturePointer(event);
+  }
+
+  private capturePointer(event: PointerEvent): void {
+    if (event.isTrusted) {
+      this.canvas.setPointerCapture(event.pointerId);
+    }
+  }
+
   private readonly onPointerMove = (event: PointerEvent): void => {
-    if (event.pointerId === this.activePointerId) {
+    if (event.pointerId === this.activePointerId && this.dragAction) {
+      this.handleActiveDragMove(event, this.dragAction);
+      return;
+    }
+    if (this.activePointerId !== null || !this.dimension) {
+      return;
+    }
+    this.updateHoverFromPointer(event.clientX, event.clientY);
+  };
+
+  private handleActiveDragMove(event: PointerEvent, action: DragAction): void {
+    if (action.kind === 'pan') {
       const dx = event.clientX - this.lastPointerX;
       const dy = event.clientY - this.lastPointerY;
       this.lastPointerX = event.clientX;
@@ -284,21 +524,108 @@ export class MapController {
       this.requestRender();
       return;
     }
-    if (this.activePointerId !== null || !this.dimension) {
-      return;
-    }
+
+    const chunk = this.clientToChunk(event.clientX, event.clientY);
     this.updateHoverFromPointer(event.clientX, event.clientY);
-  };
+    switch (action.kind) {
+      case 'square':
+        if (chunk.cx !== action.current.cx || chunk.cz !== action.current.cz) {
+          action.current = chunk;
+          this.requestRender();
+        }
+        return;
+      case 'circle':
+        if (chunk.cx !== action.edge.cx || chunk.cz !== action.edge.cz) {
+          action.edge = chunk;
+          this.requestRender();
+        }
+        return;
+      case 'brush':
+        if (chunk.cx !== action.last.cx || chunk.cz !== action.last.cz) {
+          for (const step of lineChunks(action.last, chunk)) {
+            this.stampBrushAt(step, action.mode);
+          }
+          action.last = chunk;
+        }
+        return;
+    }
+  }
 
   private readonly onPointerEnd = (event: PointerEvent): void => {
     if (event.pointerId !== this.activePointerId) {
       return;
     }
+    const action = this.dragAction;
     this.activePointerId = null;
+    this.dragAction = null;
     if (this.canvas.hasPointerCapture(event.pointerId)) {
       this.canvas.releasePointerCapture(event.pointerId);
     }
     this.canvas.classList.remove('dragging');
+
+    if (!action) {
+      return;
+    }
+    if (event.type === 'pointercancel') {
+      if (action.kind === 'brush') {
+        this.selection?.cancelBatch();
+      }
+      this.requestRender();
+      return;
+    }
+    this.commitDragAction(action);
+  };
+
+  private commitDragAction(action: DragAction): void {
+    if (!this.dimension || !this.selection) {
+      return;
+    }
+    switch (action.kind) {
+      case 'pan':
+        return;
+      case 'square':
+        this.selection.applyChunks(
+          this.dimension.id,
+          rectChunks(action.anchor, action.current),
+          action.mode,
+          this.isChunkSelectable,
+        );
+        this.requestRender();
+        return;
+      case 'circle':
+        this.selection.applyChunks(
+          this.dimension.id,
+          circleChunks(action.center, action.edge),
+          action.mode,
+          this.isChunkSelectable,
+        );
+        this.requestRender();
+        return;
+      case 'brush':
+        this.selection.commitBatch();
+        this.requestRender();
+        return;
+    }
+  }
+
+  private stampBrushAt(center: ChunkCoord, mode: SelectMode): void {
+    if (!this.dimension || !this.selection) {
+      return;
+    }
+    this.selection.applyChunks(
+      this.dimension.id,
+      brushStampChunks(center, this.brushRadius),
+      mode,
+      this.isChunkSelectable,
+    );
+  }
+
+  private readonly isChunkSelectable = (key: RegionKey, slot: number): boolean => {
+    if (!this.dimension?.regions.has(key)) {
+      return false;
+    }
+    const tile = this.activeCache()?.get(key);
+    return tile ? tile.meta.exists(slot) : true;
   };
 
   private readonly onPointerLeave = (): void => {
@@ -324,6 +651,21 @@ export class MapController {
     this.scheduleViewport();
     this.requestRender();
   };
+
+  private clientToChunk(clientX: number, clientY: number): ChunkCoord {
+    const rect = this.canvas.getBoundingClientRect();
+    const world = screenToWorld(
+      this.camera,
+      clientX - rect.left,
+      clientY - rect.top,
+      this.viewportWidth,
+      this.viewportHeight,
+    );
+    return {
+      cx: blockToChunk(Math.floor(world.wx)),
+      cz: blockToChunk(Math.floor(world.wz)),
+    };
+  }
 
   private updateHoverFromPointer(clientX: number, clientY: number): void {
     const rect = this.canvas.getBoundingClientRect();
@@ -450,7 +792,7 @@ export class MapController {
           continue;
         }
         const entry = cache.get(key);
-        if (entry && (!wantFull || entry.fullBitmap !== null)) {
+        if (entry && entry.lodBitmap !== null && (!wantFull || entry.fullBitmap !== null)) {
           continue;
         }
         const isVisible =
@@ -521,9 +863,7 @@ export class MapController {
 
     cache.evictFullIfNeeded(visibleKeys);
     this.drawGrids(visible, regionPx, chunkPx);
-    if (this.hoveredChunk && chunkPx >= HOVER_OUTLINE_MIN_CHUNK_PX) {
-      this.drawHoverOutline(this.hoveredChunk.cx, this.hoveredChunk.cz, chunkPx);
-    }
+    this.drawToolOverlay(chunkPx);
     if (this.spawn) {
       this.drawSpawnMarker(this.spawn);
     }
@@ -553,21 +893,163 @@ export class MapController {
     }
 
     const tile = cache.get(key);
-    if (!tile) {
+    if (!tile || tile.lodBitmap === null) {
       this.ctx.fillStyle = LOADING_TILE_COLOR;
       this.ctx.fillRect(topLeft.x, topLeft.y, regionPx, regionPx);
+    } else {
+      const bitmap = wantFull && tile.fullBitmap ? tile.fullBitmap : tile.lodBitmap;
+      if (wantFull && tile.fullBitmap) {
+        cache.touchFull(key);
+      }
+      this.ctx.drawImage(bitmap, topLeft.x, topLeft.y, regionPx, regionPx);
+
+      if (chunkPx >= HOVER_OUTLINE_MIN_CHUNK_PX) {
+        this.drawExternalChunks(tile.meta, topLeft.x, topLeft.y, chunkPx);
+      }
+    }
+
+    if (this.dimension && this.selection) {
+      const mask = this.selection.getMask(this.dimension.id, key);
+      if (mask) {
+        this.drawRegionSelection(mask, topLeft.x, topLeft.y, chunkPx);
+      }
+    }
+  }
+
+  private drawRegionSelection(
+    mask: Uint8Array,
+    originX: number,
+    originY: number,
+    chunkPx: number,
+  ): void {
+    this.ctx.fillStyle = SELECTION_FILL_COLOR;
+    for (let byteIndex = 0; byteIndex < MASK_BYTES; byteIndex += 1) {
+      const byte = mask[byteIndex] ?? 0;
+      if (byte === 0) {
+        continue;
+      }
+      for (let bit = 0; bit < BITS_PER_BYTE; bit += 1) {
+        if ((byte & (1 << bit)) === 0) {
+          continue;
+        }
+        const slot = (byteIndex << 3) | bit;
+        const cx = slot % REGION_CHUNKS_SIDE;
+        const cz = Math.floor(slot / REGION_CHUNKS_SIDE);
+        this.ctx.fillRect(originX + cx * chunkPx, originY + cz * chunkPx, chunkPx, chunkPx);
+      }
+    }
+  }
+
+  private drawToolOverlay(chunkPx: number): void {
+    if (this.dragAction?.kind === 'square') {
+      this.drawSquarePreview(this.dragAction.anchor, this.dragAction.current, this.dragAction.mode, chunkPx);
       return;
     }
-
-    const bitmap = wantFull && tile.fullBitmap ? tile.fullBitmap : tile.lodBitmap;
-    if (wantFull && tile.fullBitmap) {
-      cache.touchFull(key);
+    if (this.dragAction?.kind === 'circle') {
+      this.drawCirclePreview(this.dragAction.center, this.dragAction.edge, this.dragAction.mode, chunkPx);
+      return;
     }
-    this.ctx.drawImage(bitmap, topLeft.x, topLeft.y, regionPx, regionPx);
-
+    if (!this.hoveredChunk) {
+      return;
+    }
+    if (this.tool === 'brush' && !this.spacePan && chunkPx >= HOVER_OUTLINE_MIN_CHUNK_PX) {
+      this.drawBrushPreview(this.hoveredChunk, chunkPx);
+      return;
+    }
     if (chunkPx >= HOVER_OUTLINE_MIN_CHUNK_PX) {
-      this.drawExternalChunks(tile.meta, topLeft.x, topLeft.y, chunkPx);
+      this.drawHoverOutline(this.hoveredChunk.cx, this.hoveredChunk.cz, chunkPx);
     }
+  }
+
+  private drawSquarePreview(
+    anchor: ChunkCoord,
+    current: ChunkCoord,
+    mode: SelectMode,
+    chunkPx: number,
+  ): void {
+    const minCx = Math.min(anchor.cx, current.cx);
+    const maxCx = Math.max(anchor.cx, current.cx);
+    const minCz = Math.min(anchor.cz, current.cz);
+    const maxCz = Math.max(anchor.cz, current.cz);
+    const pos = worldToScreen(
+      this.camera,
+      minCx * CHUNK_WIDTH,
+      minCz * CHUNK_WIDTH,
+      this.viewportWidth,
+      this.viewportHeight,
+    );
+    const width = (maxCx - minCx + 1) * chunkPx;
+    const height = (maxCz - minCz + 1) * chunkPx;
+    this.ctx.fillStyle = mode === 'add' ? PREVIEW_ADD_FILL : PREVIEW_REMOVE_FILL;
+    this.ctx.strokeStyle = mode === 'add' ? PREVIEW_ADD_STROKE : PREVIEW_REMOVE_STROKE;
+    this.ctx.lineWidth = 1.5;
+    this.ctx.fillRect(pos.x, pos.y, width, height);
+    this.ctx.strokeRect(pos.x, pos.y, width, height);
+  }
+
+  private drawCirclePreview(
+    center: ChunkCoord,
+    edge: ChunkCoord,
+    mode: SelectMode,
+    chunkPx: number,
+  ): void {
+    const chunks = circleChunks(center, edge);
+    this.ctx.fillStyle = mode === 'add' ? PREVIEW_ADD_FILL : PREVIEW_REMOVE_FILL;
+    if (chunks.length <= MAX_CIRCLE_PREVIEW_CHUNKS) {
+      for (const chunk of chunks) {
+        const pos = worldToScreen(
+          this.camera,
+          chunk.cx * CHUNK_WIDTH,
+          chunk.cz * CHUNK_WIDTH,
+          this.viewportWidth,
+          this.viewportHeight,
+        );
+        this.ctx.fillRect(pos.x, pos.y, chunkPx, chunkPx);
+      }
+    }
+    const centerPx = worldToScreen(
+      this.camera,
+      (center.cx + 0.5) * CHUNK_WIDTH,
+      (center.cz + 0.5) * CHUNK_WIDTH,
+      this.viewportWidth,
+      this.viewportHeight,
+    );
+    const radiusPx = (Math.hypot(edge.cx - center.cx, edge.cz - center.cz) + 0.5) * chunkPx;
+    this.ctx.strokeStyle = mode === 'add' ? PREVIEW_ADD_STROKE : PREVIEW_REMOVE_STROKE;
+    this.ctx.lineWidth = 1.5;
+    this.ctx.beginPath();
+    this.ctx.arc(centerPx.x, centerPx.y, radiusPx, 0, Math.PI * 2);
+    this.ctx.stroke();
+  }
+
+  private drawBrushPreview(center: ChunkCoord, chunkPx: number): void {
+    const stroke = this.selectMode === 'add' ? PREVIEW_ADD_STROKE : PREVIEW_REMOVE_STROKE;
+    if (this.brushRadius === 1) {
+      const pos = worldToScreen(
+        this.camera,
+        center.cx * CHUNK_WIDTH,
+        center.cz * CHUNK_WIDTH,
+        this.viewportWidth,
+        this.viewportHeight,
+      );
+      this.ctx.strokeStyle = stroke;
+      this.ctx.lineWidth = 1.5;
+      this.ctx.strokeRect(pos.x, pos.y, chunkPx, chunkPx);
+      return;
+    }
+    const centerPx = worldToScreen(
+      this.camera,
+      (center.cx + 0.5) * CHUNK_WIDTH,
+      (center.cz + 0.5) * CHUNK_WIDTH,
+      this.viewportWidth,
+      this.viewportHeight,
+    );
+    const radiusPx = (this.brushRadius - 0.5) * chunkPx;
+    this.ctx.strokeStyle = stroke;
+    this.ctx.lineWidth = 1.5;
+    this.ctx.beginPath();
+    this.ctx.arc(centerPx.x, centerPx.y, radiusPx, 0, Math.PI * 2);
+    this.ctx.stroke();
   }
 
   private drawExternalChunks(
@@ -692,6 +1174,10 @@ export class MapController {
     ctx.lineTo(pos.x, pos.y + SPAWN_MARKER_RADIUS_PX);
     ctx.stroke();
   }
+}
+
+function flipSelectMode(mode: SelectMode): SelectMode {
+  return mode === 'add' ? 'remove' : 'add';
 }
 
 function modPositive(value: number, divisor: number): number {

@@ -1,6 +1,18 @@
 import { type ChangeEvent, useCallback, useEffect, useRef, useState } from 'react';
-import { type HoverChunkInfo, MapController } from './map/controller';
+import {
+  type FilterCriteria,
+  applyFilterToDimension,
+  createDefaultFilterCriteria,
+} from './edit/filter';
+import {
+  type MaskCombineMode,
+  type SelectMode,
+  SelectionStore,
+} from './edit/selectionStore';
+import { type HoverChunkInfo, MapController, type MapTool } from './map/controller';
+import { FilterPanel } from './ui/FilterPanel';
 import { HoverStrip } from './ui/HoverStrip';
+import { type ScanProgress, ToolBar } from './ui/ToolBar';
 import { TopBar } from './ui/TopBar';
 import { formatDimensionLabel } from './ui/format';
 import { WorkerPool } from './workers/pool';
@@ -23,13 +35,23 @@ export function App({ onControllerReady }: AppProps) {
   const blockCoordsRef = useRef<HTMLSpanElement | null>(null);
   const poolRef = useRef<WorkerPool | null>(null);
   const controllerRef = useRef<MapController | null>(null);
+  const selectionRef = useRef<SelectionStore>(new SelectionStore());
   const openingRef = useRef(false);
+  const scanningRef = useRef(false);
 
   const [world, setWorld] = useState<LoadedWorld | null>(null);
   const [activeDimId, setActiveDimId] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [hover, setHover] = useState<HoverChunkInfo | null>(null);
+  const [tool, setTool] = useState<MapTool>('pan');
+  const [selectMode, setSelectMode] = useState<SelectMode>('add');
+  const [brushRadius, setBrushRadius] = useState(1);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [filterCriteria, setFilterCriteria] = useState<FilterCriteria>(createDefaultFilterCriteria);
+  const [filterMode, setFilterMode] = useState<MaskCombineMode>('replace');
+  const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
+  const [, setSelectionTick] = useState(0);
 
   useEffect(() => {
     const pool = new WorkerPool();
@@ -38,6 +60,12 @@ export function App({ onControllerReady }: AppProps) {
       pool.terminate();
       poolRef.current = null;
     };
+  }, []);
+
+  useEffect(() => {
+    return selectionRef.current.subscribe(() => {
+      setSelectionTick((tick) => tick + 1);
+    });
   }, []);
 
   useEffect(() => {
@@ -50,6 +78,7 @@ export function App({ onControllerReady }: AppProps) {
     }
 
     const controller = new MapController(canvas, world.source, pool, {
+      selection: selectionRef.current,
       onCursorBlockChange: (block) => {
         if (blockCoordsRef.current) {
           blockCoordsRef.current.textContent = block ? `${block.x}, ${block.z}` : '—';
@@ -69,6 +98,16 @@ export function App({ onControllerReady }: AppProps) {
 
   useEffect(() => {
     const controller = controllerRef.current;
+    if (!controller) {
+      return;
+    }
+    controller.setTool(tool);
+    controller.setSelectMode(selectMode);
+    controller.setBrushRadius(brushRadius);
+  }, [world, tool, selectMode, brushRadius]);
+
+  useEffect(() => {
+    const controller = controllerRef.current;
     if (!world || !controller || !activeDimId) {
       return;
     }
@@ -84,20 +123,104 @@ export function App({ onControllerReady }: AppProps) {
     controller.setDimension(dim, spawn);
   }, [world, activeDimId]);
 
+  const handleInvert = useCallback(async () => {
+    const controller = controllerRef.current;
+    if (!controller || !activeDimId || scanningRef.current) {
+      return;
+    }
+    scanningRef.current = true;
+    try {
+      const metas = await controller.ensureDimensionMeta((scanned, total) => {
+        setScanProgress({ scanned, total });
+      });
+      selectionRef.current.invertDimension(activeDimId, metas);
+      setError(null);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      scanningRef.current = false;
+      setScanProgress(null);
+    }
+  }, [activeDimId]);
+
+  const handleClear = useCallback(() => {
+    if (activeDimId) {
+      selectionRef.current.clearDimension(activeDimId);
+    }
+  }, [activeDimId]);
+
+  const handleUndo = useCallback(() => {
+    selectionRef.current.undo();
+  }, []);
+
+  const handleRedo = useCallback(() => {
+    selectionRef.current.redo();
+  }, []);
+
+  const handleApplyFilter = useCallback(async () => {
+    const controller = controllerRef.current;
+    if (!controller || !activeDimId || scanningRef.current) {
+      return;
+    }
+    scanningRef.current = true;
+    try {
+      const metas = await controller.ensureDimensionMeta((scanned, total) => {
+        setScanProgress({ scanned, total });
+      });
+      applyFilterToDimension(selectionRef.current, activeDimId, metas, filterCriteria, filterMode);
+      setError(null);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      scanningRef.current = false;
+      setScanProgress(null);
+    }
+  }, [activeDimId, filterCriteria, filterMode]);
+
   useEffect(() => {
     if (!world) {
       return;
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      const idx = Number.parseInt(event.key, 10) - 1;
-      const target = world.dimensions[idx];
-      if (target && target.id !== activeDimId) {
-        setActiveDimId(target.id);
+      if (isEditableTarget(event.target)) {
+        return;
+      }
+      if (event.code === 'Space') {
+        event.preventDefault();
+        controllerRef.current?.setSpacePan(true);
+        return;
+      }
+      if (event.ctrlKey || event.metaKey) {
+        handleModifierShortcut(event, handleUndo, handleRedo);
+        return;
+      }
+      handlePlainShortcut(event, world.dimensions, activeDimId, {
+        onSelectDim: setActiveDimId,
+        onTool: setTool,
+        onInvert: () => void handleInvert(),
+        onToggleFilter: () => setFilterOpen((open) => !open),
+        onEscape: () => {
+          controllerRef.current?.cancelActiveDrag();
+          setFilterOpen(false);
+        },
+      });
+    };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.code === 'Space') {
+        controllerRef.current?.setSpacePan(false);
       }
     };
+    const onBlur = () => controllerRef.current?.setSpacePan(false);
+
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [world, activeDimId]);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [world, activeDimId, handleInvert, handleUndo, handleRedo]);
 
   const loadFiles = useCallback(async (files: readonly RelativeFileLike[]) => {
     const pool = poolRef.current;
@@ -117,8 +240,11 @@ export function App({ onControllerReady }: AppProps) {
       }
       const levelInfo = await pool.parseLevel(levelBytes);
       const initialDim = findInitialDimensionId(dimensions, levelInfo);
+      selectionRef.current.reset();
       setError(null);
       setHover(null);
+      setFilterOpen(false);
+      setScanProgress(null);
       setActiveDimId(initialDim);
       setWorld({ source, levelInfo, dimensions });
     } catch (err: unknown) {
@@ -148,6 +274,8 @@ export function App({ onControllerReady }: AppProps) {
     [loadFiles],
   );
 
+  const selectedCount = activeDimId ? selectionRef.current.selectedCount(activeDimId) : 0;
+
   return (
     <div className="app-shell">
       <input
@@ -170,6 +298,41 @@ export function App({ onControllerReady }: AppProps) {
         onSelectDimension={setActiveDimId}
         onDismissError={() => setError(null)}
       />
+
+      {world && (
+        <div className="tool-overlay">
+          <ToolBar
+            tool={tool}
+            selectMode={selectMode}
+            brushRadius={brushRadius}
+            selectedCount={selectedCount}
+            canUndo={selectionRef.current.canUndo()}
+            canRedo={selectionRef.current.canRedo()}
+            filterOpen={filterOpen}
+            scanProgress={scanProgress}
+            onToolChange={setTool}
+            onSelectModeChange={setSelectMode}
+            onBrushRadiusChange={setBrushRadius}
+            onInvert={() => void handleInvert()}
+            onClear={handleClear}
+            onUndo={handleUndo}
+            onRedo={handleRedo}
+            onToggleFilter={() => setFilterOpen((open) => !open)}
+          />
+
+          {filterOpen && (
+            <FilterPanel
+              criteria={filterCriteria}
+              mode={filterMode}
+              busy={scanProgress !== null}
+              onCriteriaChange={setFilterCriteria}
+              onModeChange={setFilterMode}
+              onApply={() => void handleApplyFilter()}
+              onClose={() => setFilterOpen(false)}
+            />
+          )}
+        </div>
+      )}
 
       <main className="viewport">
         <canvas ref={canvasRef} className="map-canvas" />
@@ -205,4 +368,78 @@ function findInitialDimensionId(
 ): string {
   const spawnMatch = dimensions.find((dim) => dim.id === levelInfo.spawnDimension);
   return spawnMatch?.id ?? dimensions[0]!.id;
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+  const tag = target.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+}
+
+function handleModifierShortcut(
+  event: KeyboardEvent,
+  onUndo: () => void,
+  onRedo: () => void,
+): void {
+  const key = event.key.toLowerCase();
+  if (key === 'z') {
+    event.preventDefault();
+    if (event.shiftKey) {
+      onRedo();
+    } else {
+      onUndo();
+    }
+    return;
+  }
+  if (key === 'y') {
+    event.preventDefault();
+    onRedo();
+  }
+}
+
+interface PlainShortcutHandlers {
+  readonly onSelectDim: (id: string) => void;
+  readonly onTool: (tool: MapTool) => void;
+  readonly onInvert: () => void;
+  readonly onToggleFilter: () => void;
+  readonly onEscape: () => void;
+}
+
+function handlePlainShortcut(
+  event: KeyboardEvent,
+  dimensions: readonly DimensionListing[],
+  activeDimId: string | null,
+  handlers: PlainShortcutHandlers,
+): void {
+  const idx = Number.parseInt(event.key, 10) - 1;
+  const target = dimensions[idx];
+  if (target && target.id !== activeDimId) {
+    handlers.onSelectDim(target.id);
+    return;
+  }
+  switch (event.key.toLowerCase()) {
+    case 'v':
+      handlers.onTool('pan');
+      return;
+    case 'r':
+      handlers.onTool('square');
+      return;
+    case 'c':
+      handlers.onTool('circle');
+      return;
+    case 'b':
+      handlers.onTool('brush');
+      return;
+    case 'i':
+      handlers.onInvert();
+      return;
+    case 'f':
+      handlers.onToggleFilter();
+      return;
+    case 'escape':
+      handlers.onEscape();
+      return;
+  }
 }

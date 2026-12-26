@@ -3,6 +3,7 @@ use std::mem;
 use chrunkate_core::map::render_region as render_region_core;
 use chrunkate_core::parse::{
     ChunkMeta, LevelInfo, REGION_CHUNKS, parse_level_dat as parse_level_dat_core,
+    scan_region_meta as scan_region_meta_core,
 };
 use wasm_bindgen::prelude::*;
 
@@ -130,6 +131,12 @@ pub fn render_region(bytes: &[u8]) -> Result<JsRegionTile, JsError> {
     })
 }
 
+#[wasm_bindgen(js_name = scanRegionMeta)]
+pub fn scan_region_meta(bytes: &[u8]) -> Result<Vec<u8>, JsError> {
+    let chunks = scan_region_meta_core(bytes).map_err(|err| JsError::new(&err.to_string()))?;
+    Ok(pack_chunk_meta(&chunks))
+}
+
 pub fn pack_chunk_meta(chunks: &[ChunkMeta; REGION_CHUNKS]) -> Vec<u8> {
     let mut buf = vec![0u8; META_BUFFER_BYTES];
     for (slot, meta) in chunks.iter().enumerate() {
@@ -183,5 +190,8 @@ mod tests {
             );
             assert_eq!(packed[OFFSET_FLAGS + slot], expected.flags);
         }
+
+        let scanned = scan_region_meta_core(mca).expect("fixture region should scan");
+        assert_eq!(pack_chunk_meta(&scanned), packed);
     }
 }

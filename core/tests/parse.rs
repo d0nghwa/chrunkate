@@ -280,6 +280,20 @@ fn supports_all_compression_types_and_external_mcc_flag() {
 }
 
 #[test]
+fn handles_empty_zero_byte_mca_file_as_empty_region() {
+    let reader = McaReader::new(&[]).expect("0-byte mca is a valid empty region");
+    for slot in 0..REGION_CHUNKS {
+        assert!(reader.slot_header(slot).is_none());
+    }
+    let meta = scan_region_meta(&[]).expect("scan succeeds on 0-byte mca");
+    assert!(meta.iter().all(|chunk| !chunk.exists()));
+    assert_eq!(
+        compact_region(&[], &[0xFF; MASK_BYTES]).unwrap(),
+        CompactOutcome::Unchanged
+    );
+}
+
+#[test]
 fn attempts_any_version_and_reports_data_version_on_error() {
     assert!(matches!(
         McaReader::new(&[0u8; 100]),

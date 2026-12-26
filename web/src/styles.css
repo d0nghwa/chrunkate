@@ -73,6 +73,10 @@ body,
   cursor: grabbing;
 }
 
+.map-canvas.tool-select {
+  cursor: crosshair;
+}
+
 .top-bar {
   position: fixed;
   top: 0;
@@ -308,4 +312,129 @@ body,
 
 .strip-badge.warn {
   color: var(--warn-text);
+}
+
+.tool-overlay {
+  position: fixed;
+  top: 52px;
+  left: 12px;
+  z-index: 9;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.tool-bar,
+.filter-panel {
+  pointer-events: auto;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  backdrop-filter: blur(8px);
+}
+
+.tool-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 6px 8px;
+}
+
+.tool-sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 2px;
+  background: var(--border-subtle);
+}
+
+.tool-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-muted);
+  margin-left: 2px;
+}
+
+.tool-input {
+  padding: 4px 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  background: var(--bg-card);
+  color: var(--text-primary);
+  font: inherit;
+}
+
+.tool-input:disabled {
+  opacity: 0.45;
+}
+
+.tool-input-xs {
+  width: 48px;
+}
+
+.tool-count {
+  margin-left: 4px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+
+.filter-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  min-width: 280px;
+}
+
+.filter-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 600;
+}
+
+.filter-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.filter-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 96px;
+  cursor: pointer;
+}
+
+.filter-label {
+  min-width: 96px;
+  color: var(--text-muted);
+}
+
+.filter-num {
+  width: 84px;
+}
+
+.filter-date {
+  width: 170px;
+}
+
+.filter-unit {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.filter-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-subtle);
 }

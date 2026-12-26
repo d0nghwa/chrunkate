@@ -89,6 +89,7 @@ describe('App UI + webkitdirectory selector integration', () => {
     dispatchSelectedFiles(input, [
       makeRelativeFile('Build/level.dat', levelBuf),
       makeRelativeFile('Build/dimensions/minecraft/overworld/region/r.-2.-2.mca', rNeg2Buf),
+      makeRelativeFile('Build/dimensions/minecraft/overworld/region/r.-9.0.mca', new ArrayBuffer(0)),
       makeRelativeFile('Build/dimensions/minecraft/the_nether/region/r.-1.1.mca', rNeg1Buf),
     ]);
 
@@ -100,7 +101,7 @@ describe('App UI + webkitdirectory selector integration', () => {
     expect(container.querySelector('[data-testid="world-meta"]')?.textContent).toContain('26.4.1');
 
     const tabs = Array.from(container.querySelectorAll('nav[aria-label="Dimensions"] button'));
-    expect(tabs.map((t) => t.textContent)).toEqual(['Overworld1', 'The Nether1']);
+    expect(tabs.map((t) => t.textContent)).toEqual(['Overworld2', 'The Nether1']);
     expect(tabs[0]?.getAttribute('aria-pressed')).toBe('true');
 
     const activeController: MapController = controller!;
@@ -140,6 +141,50 @@ describe('App UI + webkitdirectory selector integration', () => {
     const stripText = container.querySelector('[data-testid="hover-strip"]')?.textContent ?? '';
     expect(stripText).toContain('Full');
     expect(stripText).toContain('DV');
+
+    const findBtn = (label: string): HTMLButtonElement =>
+      Array.from(container.querySelectorAll('button')).find((b) => b.textContent === label)!;
+
+    findBtn('Filter').click();
+    await waitFor(() => container.querySelector('section[aria-label="Chunk filter"]') !== null);
+
+    const filterSection = container.querySelector('section[aria-label="Chunk filter"]')!;
+    const checkboxes = Array.from(filterSection.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'));
+    checkboxes[0]!.click();
+    checkboxes[1]!.click();
+    await waitFor(() => checkboxes[1]!.checked);
+
+    const dvInput = filterSection.querySelector<HTMLInputElement>('input[aria-label="DataVersion value"]')!;
+    dvInput.focus();
+    dvInput.dispatchEvent(new KeyboardEvent('keydown', { key: '2', bubbles: true }));
+    expect(tabs[0]?.getAttribute('aria-pressed')).toBe('true');
+
+    findBtn('Apply').click();
+    await waitFor(
+      () => container.querySelector('[data-testid="selection-count"]')?.textContent === '7 selected',
+    );
+
+    findBtn('Invert').click();
+    await waitFor(
+      () =>
+        container.querySelector('[data-testid="selection-count"]')?.textContent === '337 selected',
+    );
+
+    findBtn('Undo').click();
+    await waitFor(
+      () => container.querySelector('[data-testid="selection-count"]')?.textContent === '7 selected',
+    );
+
+    findBtn('Redo').click();
+    await waitFor(
+      () =>
+        container.querySelector('[data-testid="selection-count"]')?.textContent === '337 selected',
+    );
+
+    findBtn('Clear').click();
+    await waitFor(
+      () => container.querySelector('[data-testid="selection-count"]')?.textContent === '0 selected',
+    );
 
     (tabs[1] as HTMLButtonElement).click();
     await waitFor(() => tabs[1]?.getAttribute('aria-pressed') === 'true');

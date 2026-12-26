@@ -141,6 +141,14 @@ fn applies_invisible_skip_height_shading_and_water_depth() {
 }
 
 #[test]
+fn renders_empty_zero_byte_mca_as_transparent_tile() {
+    let tile = render_region(&[]).expect("0-byte mca renders as empty tile");
+    assert_eq!(tile.pixels.len(), TILE_BYTES);
+    assert!(tile.pixels.iter().all(|&byte| byte == 0));
+    assert!(tile.chunks.iter().all(|chunk| !chunk.exists()));
+}
+
+#[test]
 fn rejects_chunk_with_mismatched_slot_coordinates() {
     let nbt = common::build_minimal_chunk_nbt(DV_26_4_1, "status", "minecraft:full");
     let mca = common::build_mca(&[(5, 1000, COMPRESSION_NONE, &nbt)]);

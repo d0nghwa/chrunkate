@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { SelectionStore } from '../../src/edit/selectionStore';
 import { worldToScreen } from '../../src/map/camera';
 import {
   type CursorBlock,
@@ -169,7 +170,7 @@ describe('MapController Canvas integration', () => {
     await controller.waitUntilIdle();
 
     const tileAfterLod = controller.getActiveTileCache()?.get('-2,-2');
-    expect(tileAfterLod?.lodBitmap.width).toBe(64);
+    expect(tileAfterLod?.lodBitmap?.width).toBe(64);
     expect(tileAfterLod?.fullBitmap).toBeNull();
 
     controller.setCamera({
@@ -265,6 +266,240 @@ describe('MapController Canvas integration', () => {
     canvas.dispatchEvent(new PointerEvent('pointerleave'));
     expect(lastBlock).toBeNull();
     expect(lastHover).toBeNull();
+  });
+
+  it('selects chunks with square, circle, brush, alt-deselect, space-pan, and scans offscreen meta', async () => {
+    const canvas = createCanvas();
+    const pool = createPool();
+    const source = await buildFixtureSource();
+    const [overworld] = await source.listDimensions();
+    const selection = new SelectionStore();
+
+    const controller = new MapController(canvas, source, pool, { selection });
+    cleanups.push(() => controller.dispose());
+    controller.setDimension(overworld!, null, {
+      centerX: -768,
+      centerZ: -768,
+      pxPerBlock: 1,
+    });
+    await controller.waitUntilIdle();
+
+    const tile = controller.getActiveTileCache()?.get('-2,-2');
+    let fullSlot = -1;
+    for (let slot = 0; slot < REGION_CHUNKS; slot += 1) {
+      if (tile?.meta.isFullStatus(slot)) {
+        fullSlot = slot;
+        break;
+      }
+    }
+    expect(fullSlot).toBeGreaterThanOrEqual(0);
+    const localCx = fullSlot % REGION_CHUNKS_SIDE;
+    const localCz = Math.floor(fullSlot / REGION_CHUNKS_SIDE);
+    const cx = -2 * REGION_CHUNKS_SIDE + localCx;
+    const cz = -2 * REGION_CHUNKS_SIDE + localCz;
+    const center = chunkCenterWorld(-2, -2, fullSlot);
+    const screen = worldToScreen(
+      controller.getCamera(),
+      center.wx,
+      center.wz,
+      VIEWPORT_SIZE,
+      VIEWPORT_SIZE,
+    );
+    const rect = canvas.getBoundingClientRect();
+
+    controller.setTool('square');
+    canvas.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        pointerId: 1,
+        button: 0,
+        clientX: rect.left + screen.x,
+        clientY: rect.top + screen.y,
+      }),
+    );
+    canvas.dispatchEvent(
+      new PointerEvent('pointerup', {
+        pointerId: 1,
+        button: 0,
+        clientX: rect.left + screen.x,
+        clientY: rect.top + screen.y,
+      }),
+    );
+    expect(selection.isSelected('minecraft:overworld', cx, cz)).toBe(true);
+
+    canvas.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        pointerId: 2,
+        button: 0,
+        altKey: true,
+        clientX: rect.left + screen.x,
+        clientY: rect.top + screen.y,
+      }),
+    );
+    canvas.dispatchEvent(
+      new PointerEvent('pointerup', {
+        pointerId: 2,
+        button: 0,
+        altKey: true,
+        clientX: rect.left + screen.x,
+        clientY: rect.top + screen.y,
+      }),
+    );
+    expect(selection.isSelected('minecraft:overworld', cx, cz)).toBe(false);
+
+    const beforeCam = controller.getCamera();
+    controller.setSpacePan(true);
+    canvas.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        pointerId: 3,
+        button: 0,
+        clientX: rect.left + 100,
+        clientY: rect.top + 100,
+      }),
+    );
+    canvas.dispatchEvent(
+      new PointerEvent('pointermove', {
+        pointerId: 3,
+        button: 0,
+        clientX: rect.left + 140,
+        clientY: rect.top + 120,
+      }),
+    );
+    canvas.dispatchEvent(
+      new PointerEvent('pointerup', {
+        pointerId: 3,
+        button: 0,
+        clientX: rect.left + 140,
+        clientY: rect.top + 120,
+      }),
+    );
+    controller.setSpacePan(false);
+    expect(controller.getCamera().centerX).toBeLessThan(beforeCam.centerX);
+
+    controller.setCamera({ centerX: -768, centerZ: -768, pxPerBlock: 1 });
+    await controller.waitUntilIdle();
+    controller.setTool('circle');
+    canvas.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        pointerId: 4,
+        button: 0,
+        clientX: rect.left + screen.x,
+        clientY: rect.top + screen.y,
+      }),
+    );
+    canvas.dispatchEvent(
+      new PointerEvent('pointermove', {
+        pointerId: 4,
+        button: 0,
+        clientX: rect.left + screen.x + CHUNK_WIDTH,
+        clientY: rect.top + screen.y,
+      }),
+    );
+    canvas.dispatchEvent(
+      new PointerEvent('pointerup', {
+        pointerId: 4,
+        button: 0,
+        clientX: rect.left + screen.x + CHUNK_WIDTH,
+        clientY: rect.top + screen.y,
+      }),
+    );
+    expect(selection.isSelected('minecraft:overworld', cx, cz)).toBe(true);
+    expect(selection.undo()).toBe(true);
+    expect(selection.isSelected('minecraft:overworld', cx, cz)).toBe(false);
+
+    controller.setTool('brush');
+    canvas.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        pointerId: 5,
+        button: 0,
+        clientX: rect.left + screen.x,
+        clientY: rect.top + screen.y,
+      }),
+    );
+    canvas.dispatchEvent(
+      new PointerEvent('pointerup', {
+        pointerId: 5,
+        button: 0,
+        clientX: rect.left + screen.x,
+        clientY: rect.top + screen.y,
+      }),
+    );
+    expect(selection.isSelected('minecraft:overworld', cx, cz)).toBe(true);
+
+    const metas = await controller.ensureDimensionMeta();
+    expect(metas.size).toBe(2);
+    expect(metas.has('-1,1')).toBe(true);
+    expect(metas.has('-2,-2')).toBe(true);
+  });
+
+  it('handles 0-byte empty .mca regions and stops progress callbacks cleanly on corrupt regions', async () => {
+    const [levelBuf, rNeg2Buf, rNeg1Buf] = await Promise.all([
+      fetchFixtureBytes(FIXTURE_LEVEL_URL),
+      fetchFixtureBytes(FIXTURE_REGION_NEG2_NEG2_URL),
+      fetchFixtureBytes(FIXTURE_REGION_NEG1_POS1_URL),
+    ]);
+    const emptyOverworld = createDimensionListing('minecraft:overworld', [
+      { rx: -2, rz: -2 },
+      { rx: -9, rz: 0 },
+    ]);
+    const emptySource = new MemoryWorldSource(
+      new Uint8Array(levelBuf),
+      [emptyOverworld],
+      new Map([
+        ['minecraft:overworld:-2,-2', new Uint8Array(rNeg2Buf)],
+        ['minecraft:overworld:-9,0', new Uint8Array(0)],
+      ]),
+    );
+
+    const canvas = createCanvas();
+    const pool = createPool(2);
+    const controller = new MapController(canvas, emptySource, pool);
+    cleanups.push(() => controller.dispose());
+    controller.setDimension(emptyOverworld, null, { centerX: 5000, centerZ: 5000, pxPerBlock: 1 });
+
+    const metas = await controller.ensureDimensionMeta();
+    expect(metas.size).toBe(2);
+    const emptyMeta = metas.get('-9,0')!;
+    let emptyExists = 0;
+    for (let slot = 0; slot < REGION_CHUNKS; slot += 1) {
+      if (emptyMeta.exists(slot)) emptyExists += 1;
+    }
+    expect(emptyExists).toBe(0);
+
+    const corruptOverworld = createDimensionListing('minecraft:overworld', [
+      { rx: 0, rz: 0 },
+      { rx: -2, rz: -2 },
+      { rx: -1, rz: 1 },
+    ]);
+    const corruptSource = new MemoryWorldSource(
+      new Uint8Array(levelBuf),
+      [corruptOverworld],
+      new Map([
+        ['minecraft:overworld:0,0', new Uint8Array([1, 2, 3, 4])],
+        ['minecraft:overworld:-2,-2', new Uint8Array(rNeg2Buf)],
+        ['minecraft:overworld:-1,1', new Uint8Array(rNeg1Buf)],
+      ]),
+    );
+    const corruptController = new MapController(canvas, corruptSource, pool);
+    cleanups.push(() => corruptController.dispose());
+    corruptController.setDimension(corruptOverworld, null, {
+      centerX: 5000,
+      centerZ: 5000,
+      pxPerBlock: 1,
+    });
+
+    let settled = false;
+    let progressAfterSettle = 0;
+    await expect(
+      corruptController.ensureDimensionMeta(() => {
+        if (settled) {
+          progressAfterSettle += 1;
+        }
+      }),
+    ).rejects.toThrow(/Region r\.0\.0\.mca:.*Anvil header/i);
+    settled = true;
+
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(progressAfterSettle).toBe(0);
   });
 });
 
