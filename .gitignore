@@ -2,3 +2,10 @@
 
 # Build artifacts.
 core/target/
+target/
+web/dist/
+web/src/wasm/pkg/
+
+# Environment.
+web/node_modules/
+web/.env.local

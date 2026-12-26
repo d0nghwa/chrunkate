@@ -1,0 +1,187 @@
+use std::mem;
+
+use chrunkate_core::map::render_region as render_region_core;
+use chrunkate_core::parse::{
+    ChunkMeta, LevelInfo, REGION_CHUNKS, parse_level_dat as parse_level_dat_core,
+};
+use wasm_bindgen::prelude::*;
+
+#[cfg(not(target_endian = "little"))]
+compile_error!("chrunkate-wasm requires a little-endian target");
+
+const U32_BYTES: usize = 4;
+const SECTION_U32_BYTES: usize = REGION_CHUNKS * U32_BYTES;
+const OFFSET_DATA_VERSION: usize = 0;
+const OFFSET_INHABITED_TICKS: usize = SECTION_U32_BYTES;
+const OFFSET_LAST_UPDATE: usize = SECTION_U32_BYTES * 2;
+const OFFSET_BYTE_SIZE: usize = SECTION_U32_BYTES * 3;
+const OFFSET_FLAGS: usize = SECTION_U32_BYTES * 4;
+pub const META_BUFFER_BYTES: usize = OFFSET_FLAGS + REGION_CHUNKS;
+
+#[wasm_bindgen]
+pub struct JsLevelInfo {
+    level_name: String,
+    data_version: i32,
+    version_name: String,
+    spawn_x: i32,
+    spawn_y: i32,
+    spawn_z: i32,
+    spawn_dimension: String,
+    version_history: Vec<i32>,
+    last_played: Option<f64>,
+}
+
+impl From<LevelInfo> for JsLevelInfo {
+    fn from(info: LevelInfo) -> Self {
+        Self {
+            level_name: info.level_name,
+            data_version: info.data_version,
+            version_name: info.version_name,
+            spawn_x: info.spawn.pos[0],
+            spawn_y: info.spawn.pos[1],
+            spawn_z: info.spawn.pos[2],
+            spawn_dimension: info.spawn.dimension,
+            version_history: info.version_history,
+            last_played: info.last_played.map(|ms| ms as f64),
+        }
+    }
+}
+
+#[wasm_bindgen]
+impl JsLevelInfo {
+    #[wasm_bindgen(getter = levelName)]
+    pub fn level_name(&self) -> String {
+        self.level_name.clone()
+    }
+
+    #[wasm_bindgen(getter = dataVersion)]
+    pub fn data_version(&self) -> i32 {
+        self.data_version
+    }
+
+    #[wasm_bindgen(getter = versionName)]
+    pub fn version_name(&self) -> String {
+        self.version_name.clone()
+    }
+
+    #[wasm_bindgen(getter = spawnX)]
+    pub fn spawn_x(&self) -> i32 {
+        self.spawn_x
+    }
+
+    #[wasm_bindgen(getter = spawnY)]
+    pub fn spawn_y(&self) -> i32 {
+        self.spawn_y
+    }
+
+    #[wasm_bindgen(getter = spawnZ)]
+    pub fn spawn_z(&self) -> i32 {
+        self.spawn_z
+    }
+
+    #[wasm_bindgen(getter = spawnDimension)]
+    pub fn spawn_dimension(&self) -> String {
+        self.spawn_dimension.clone()
+    }
+
+    #[wasm_bindgen(getter = versionHistory)]
+    pub fn version_history(&self) -> Vec<i32> {
+        self.version_history.clone()
+    }
+
+    #[wasm_bindgen(getter = lastPlayed)]
+    pub fn last_played(&self) -> Option<f64> {
+        self.last_played
+    }
+}
+
+#[wasm_bindgen]
+pub struct JsRegionTile {
+    pixels: Vec<u8>,
+    meta_buffer: Vec<u8>,
+}
+
+#[wasm_bindgen]
+impl JsRegionTile {
+    #[wasm_bindgen(js_name = takePixels)]
+    pub fn take_pixels(&mut self) -> Vec<u8> {
+        mem::take(&mut self.pixels)
+    }
+
+    #[wasm_bindgen(js_name = takeMetaBuffer)]
+    pub fn take_meta_buffer(&mut self) -> Vec<u8> {
+        mem::take(&mut self.meta_buffer)
+    }
+}
+
+#[wasm_bindgen(js_name = parseLevelDat)]
+pub fn parse_level_dat(bytes: &[u8]) -> Result<JsLevelInfo, JsError> {
+    let info = parse_level_dat_core(bytes).map_err(|err| JsError::new(&err.to_string()))?;
+    Ok(info.into())
+}
+
+#[wasm_bindgen(js_name = renderRegion)]
+pub fn render_region(bytes: &[u8]) -> Result<JsRegionTile, JsError> {
+    let tile = render_region_core(bytes).map_err(|err| JsError::new(&err.to_string()))?;
+    let meta_buffer = pack_chunk_meta(&tile.chunks);
+    Ok(JsRegionTile {
+        pixels: tile.pixels,
+        meta_buffer,
+    })
+}
+
+pub fn pack_chunk_meta(chunks: &[ChunkMeta; REGION_CHUNKS]) -> Vec<u8> {
+    let mut buf = vec![0u8; META_BUFFER_BYTES];
+    for (slot, meta) in chunks.iter().enumerate() {
+        write_u32_le(&mut buf, OFFSET_DATA_VERSION, slot, meta.data_version);
+        write_u32_le(&mut buf, OFFSET_INHABITED_TICKS, slot, meta.inhabited_ticks);
+        write_u32_le(&mut buf, OFFSET_LAST_UPDATE, slot, meta.last_update);
+        write_u32_le(&mut buf, OFFSET_BYTE_SIZE, slot, meta.byte_size);
+        buf[OFFSET_FLAGS + slot] = meta.flags;
+    }
+    buf
+}
+
+fn write_u32_le(buf: &mut [u8], base_offset: usize, slot: usize, value: u32) {
+    let start = base_offset + slot * U32_BYTES;
+    buf[start..start + U32_BYTES].copy_from_slice(&value.to_le_bytes());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read_u32_le(buf: &[u8], base_offset: usize, slot: usize) -> u32 {
+        let start = base_offset + slot * U32_BYTES;
+        let bytes: [u8; U32_BYTES] = buf[start..start + U32_BYTES].try_into().unwrap();
+        u32::from_le_bytes(bytes)
+    }
+
+    #[test]
+    fn packs_real_region_chunk_meta_into_soa_buffer() {
+        let mca = include_bytes!("../../core/tests/fixtures/region_r.-2.-2.mca");
+        let tile = render_region_core(mca).expect("fixture region should render");
+        let packed = pack_chunk_meta(&tile.chunks);
+        assert_eq!(packed.len(), META_BUFFER_BYTES);
+
+        for (slot, expected) in tile.chunks.iter().enumerate() {
+            assert_eq!(
+                read_u32_le(&packed, OFFSET_DATA_VERSION, slot),
+                expected.data_version
+            );
+            assert_eq!(
+                read_u32_le(&packed, OFFSET_INHABITED_TICKS, slot),
+                expected.inhabited_ticks
+            );
+            assert_eq!(
+                read_u32_le(&packed, OFFSET_LAST_UPDATE, slot),
+                expected.last_update
+            );
+            assert_eq!(
+                read_u32_le(&packed, OFFSET_BYTE_SIZE, slot),
+                expected.byte_size
+            );
+            assert_eq!(packed[OFFSET_FLAGS + slot], expected.flags);
+        }
+    }
+}
