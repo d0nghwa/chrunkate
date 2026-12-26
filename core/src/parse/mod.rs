@@ -4,8 +4,8 @@ pub mod mca;
 mod nbt;
 
 pub use chunk::{
-    CHUNK_WIDTH, ChunkMeta, MIN_DATA_VERSION_26, ParsedChunk, SECTION_BLOCKS, SectionBlocks,
-    parse_chunk, parse_chunk_meta,
+    CHUNK_WIDTH, ChunkMeta, ParsedChunk, SECTION_BLOCKS, SectionBlocks, parse_chunk,
+    parse_chunk_meta,
 };
 pub use level::{LevelInfo, SpawnPoint, parse_level_dat};
 pub use mca::{

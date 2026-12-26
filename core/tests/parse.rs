@@ -5,8 +5,8 @@ use std::io::Write;
 use chrunkate_core::CoreError;
 use chrunkate_core::parse::{
     COMPRESSION_GZIP, COMPRESSION_NONE, COMPRESSION_ZLIB, CompactOutcome, EXTERNAL_CHUNK_FLAG,
-    MASK_BYTES, MIN_DATA_VERSION_26, McaReader, REGION_CHUNKS, SECTOR_BYTES, SlotPayload,
-    compact_region, parse_chunk, parse_level_dat, scan_region_meta,
+    MASK_BYTES, McaReader, REGION_CHUNKS, SECTOR_BYTES, SlotPayload, compact_region, parse_chunk,
+    parse_level_dat, scan_region_meta,
 };
 use flate2::Compression;
 use flate2::write::{GzEncoder, ZlibEncoder};
@@ -14,6 +14,8 @@ use flate2::write::{GzEncoder, ZlibEncoder};
 const DV_26_3: u32 = 5023;
 const DV_26_4_1: u32 = 5141;
 const DV_1_21: i32 = 3953;
+const DV_1_17: i32 = 2730;
+const DV_1_12: i32 = 1343;
 const REGION_SIDE: i32 = 32;
 const EXPECTED_SECTIONS_OVERWORLD: usize = 24;
 const BEDROCK_SECTION_Y: i8 = -4;
@@ -278,21 +280,54 @@ fn supports_all_compression_types_and_external_mcc_flag() {
 }
 
 #[test]
-fn fails_fast_on_malformed_or_unsupported_inputs() {
+fn attempts_any_version_and_reports_data_version_on_error() {
     assert!(matches!(
         McaReader::new(&[0u8; 100]),
         Err(CoreError::TruncatedHeader { actual: 100, .. })
     ));
 
-    let old_nbt = common::build_minimal_chunk_nbt(DV_1_21, "Status", "minecraft:full");
-    let old_mca = common::build_mca(&[(0, 1000, COMPRESSION_NONE, &old_nbt)]);
-    assert!(matches!(
-        scan_region_meta(&old_mca),
-        Err(CoreError::UnsupportedVersion {
-            actual: DV_1_21,
-            min_supported: MIN_DATA_VERSION_26,
-        })
-    ));
+    let compat_old_nbt = common::build_minimal_chunk_nbt(DV_1_21, "Status", "minecraft:full");
+    let compat_old_mca = common::build_mca(&[(0, 1000, COMPRESSION_NONE, &compat_old_nbt)]);
+    let scanned = scan_region_meta(&compat_old_mca).expect("compatible older version parses");
+    assert_eq!(scanned[0].data_version, DV_1_21 as u32);
+    assert!(scanned[0].is_full_status());
+
+    let legacy_wrapped_nbt = build_legacy_level_wrapped_chunk(DV_1_17);
+    let legacy_mca = common::build_mca(&[(2, 1000, COMPRESSION_NONE, &legacy_wrapped_nbt)]);
+    let err = scan_region_meta(&legacy_mca).unwrap_err();
+    match err {
+        CoreError::ChunkParse {
+            slot: 2,
+            data_version: Some(DV_1_17),
+            source,
+        } => assert!(matches!(*source, CoreError::MissingField(_))),
+        other => panic!("expected ChunkParse with DV 2730, got {other:?}"),
+    }
+
+    let bad_section_before_dv = build_bad_section_before_dv_chunk(DV_1_12);
+    let bad_sec_mca = common::build_mca(&[(0, 1000, COMPRESSION_NONE, &bad_section_before_dv)]);
+    let mut reader = McaReader::new(&bad_sec_mca).unwrap();
+    let hdr = reader.slot_header(0).unwrap();
+    let nbt = reader.read_slot_nbt(&hdr).unwrap().unwrap();
+    let err = parse_chunk(nbt, &hdr).unwrap_err();
+    match err {
+        CoreError::ChunkParse {
+            slot: 0,
+            data_version: Some(DV_1_12),
+            source,
+        } => assert!(matches!(*source, CoreError::InvalidBlockStates(_))),
+        other => panic!("expected ChunkParse with peeked DV 1343, got {other:?}"),
+    }
+
+    let pre26_level = compress_for_mca(COMPRESSION_GZIP, &build_pre26_level_nbt(DV_1_21));
+    let err = parse_level_dat(&pre26_level).unwrap_err();
+    match err {
+        CoreError::LevelParse {
+            data_version: Some(DV_1_21),
+            source,
+        } => assert!(matches!(*source, CoreError::MissingField("Data.spawn"))),
+        other => panic!("expected LevelParse with DV 3953, got {other:?}"),
+    }
 
     let bad_comp_mca = common::build_mca(&[(0, 1000, 4, &[1, 2, 3])]);
     assert!(matches!(
@@ -304,10 +339,80 @@ fn fails_fast_on_malformed_or_unsupported_inputs() {
         common::build_minimal_chunk_nbt(DV_26_4_1 as i32, "status", "minecraft:full");
     trailing_nbt.push(0x42);
     let trailing_mca = common::build_mca(&[(0, 1000, COMPRESSION_NONE, &trailing_nbt)]);
-    assert!(matches!(
-        scan_region_meta(&trailing_mca),
-        Err(CoreError::TrailingBytes(1))
-    ));
+    match scan_region_meta(&trailing_mca).unwrap_err() {
+        CoreError::ChunkParse {
+            slot: 0,
+            data_version: Some(dv),
+            source,
+        } => {
+            assert_eq!(dv, DV_26_4_1 as i32);
+            assert!(matches!(*source, CoreError::TrailingBytes(1)));
+        }
+        other => panic!("expected ChunkParse wrapping TrailingBytes, got {other:?}"),
+    }
+}
+
+fn build_legacy_level_wrapped_chunk(data_version: i32) -> Vec<u8> {
+    let mut out = vec![10, 0, 0];
+    out.push(3);
+    push_str(&mut out, "DataVersion");
+    out.extend_from_slice(&data_version.to_be_bytes());
+    out.push(10);
+    push_str(&mut out, "Level");
+    out.push(0);
+    out.push(0);
+    out
+}
+
+fn build_bad_section_before_dv_chunk(data_version: i32) -> Vec<u8> {
+    let mut out = vec![10, 0, 0];
+    out.push(9);
+    push_str(&mut out, "sections");
+    out.push(10);
+    out.extend_from_slice(&1i32.to_be_bytes());
+    out.push(1);
+    push_str(&mut out, "Y");
+    out.push(0);
+    out.push(10);
+    push_str(&mut out, "block_states");
+    out.push(9);
+    push_str(&mut out, "palette");
+    out.push(3);
+    out.extend_from_slice(&1i32.to_be_bytes());
+    out.extend_from_slice(&0i32.to_be_bytes());
+    out.push(0);
+    out.push(0);
+    out.push(3);
+    push_str(&mut out, "DataVersion");
+    out.extend_from_slice(&data_version.to_be_bytes());
+    out.push(0);
+    out
+}
+
+fn build_pre26_level_nbt(data_version: i32) -> Vec<u8> {
+    let mut out = vec![10, 0, 0];
+    out.push(10);
+    push_str(&mut out, "Data");
+    out.push(8);
+    push_str(&mut out, "LevelName");
+    push_str(&mut out, "OldWorld");
+    out.push(3);
+    push_str(&mut out, "DataVersion");
+    out.extend_from_slice(&data_version.to_be_bytes());
+    out.push(10);
+    push_str(&mut out, "Version");
+    out.push(8);
+    push_str(&mut out, "Name");
+    push_str(&mut out, "1.21");
+    out.push(0);
+    out.push(0);
+    out.push(0);
+    out
+}
+
+fn push_str(out: &mut Vec<u8>, s: &str) {
+    out.extend_from_slice(&(s.len() as u16).to_be_bytes());
+    out.extend_from_slice(s.as_bytes());
 }
 
 fn compress_for_mca(compression: u8, nbt: &[u8]) -> Vec<u8> {

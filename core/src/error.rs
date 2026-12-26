@@ -52,8 +52,26 @@ pub enum CoreError {
     #[error("missing required NBT field '{0}'")]
     MissingField(&'static str),
 
-    #[error("unsupported Minecraft DataVersion {actual} (minimum supported is {min_supported})")]
-    UnsupportedVersion { actual: i32, min_supported: i32 },
+    #[error(
+        "failed to parse chunk at slot {slot} (DataVersion {}): {source}",
+        format_version(*.data_version)
+    )]
+    ChunkParse {
+        slot: usize,
+        data_version: Option<i32>,
+        #[source]
+        source: Box<CoreError>,
+    },
+
+    #[error(
+        "failed to parse level.dat (DataVersion {}): {source}",
+        format_version(*.data_version)
+    )]
+    LevelParse {
+        data_version: Option<i32>,
+        #[source]
+        source: Box<CoreError>,
+    },
 
     #[error("invalid block_states: {0}")]
     InvalidBlockStates(&'static str),
@@ -63,4 +81,11 @@ pub enum CoreError {
 
     #[error("chunk at slot {slot} has mismatched coords ({x_pos}, {z_pos})")]
     ChunkSlotMismatch { slot: usize, x_pos: i32, z_pos: i32 },
+}
+
+fn format_version(version: Option<i32>) -> String {
+    match version {
+        Some(v) => v.to_string(),
+        None => "unknown".to_owned(),
+    }
 }

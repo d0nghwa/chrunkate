@@ -5,7 +5,6 @@ use crate::parse::nbt::{
     TAG_STRING, expect_tag,
 };
 
-pub const MIN_DATA_VERSION_26: i32 = 4786;
 pub const CHUNK_WIDTH: usize = 16;
 pub const SECTION_BLOCKS: usize = CHUNK_WIDTH * CHUNK_WIDTH * CHUNK_WIDTH;
 
@@ -160,14 +159,40 @@ fn parse_chunk_inner<'a>(
     header: &SlotHeader,
     read_sections: bool,
 ) -> Result<ParsedChunk<'a>, CoreError> {
+    let mut fields = RootFields::default();
+    let result = parse_root_and_finalize(nbt_bytes, header, read_sections, &mut fields);
+    result.map_err(|err| CoreError::ChunkParse {
+        slot: header.slot,
+        data_version: fields.data_version.or_else(|| peek_data_version(nbt_bytes)),
+        source: Box::new(err),
+    })
+}
+
+fn parse_root_and_finalize<'a>(
+    nbt_bytes: &'a [u8],
+    header: &SlotHeader,
+    read_sections: bool,
+    fields: &mut RootFields<'a>,
+) -> Result<ParsedChunk<'a>, CoreError> {
     let mut cursor = NbtCursor::new(nbt_bytes);
     cursor.enter_root_compound()?;
-    let mut fields = RootFields::default();
     while let Some((tag, key)) = cursor.next_compound_entry()? {
-        read_root_field(&mut cursor, tag, key, read_sections, &mut fields)?;
+        read_root_field(&mut cursor, tag, key, read_sections, fields)?;
     }
     cursor.assert_eof()?;
-    finalize_chunk(fields, header)
+    finalize_chunk(std::mem::take(fields), header)
+}
+
+fn peek_data_version(nbt_bytes: &[u8]) -> Option<i32> {
+    let mut cursor = NbtCursor::new(nbt_bytes);
+    cursor.enter_root_compound().ok()?;
+    while let Some((tag, key)) = cursor.next_compound_entry().ok()? {
+        if key == "DataVersion" && tag == TAG_INT {
+            return cursor.read_i32().ok();
+        }
+        cursor.skip_payload(tag).ok()?;
+    }
+    None
 }
 
 fn read_root_field<'a>(
@@ -222,12 +247,8 @@ fn finalize_chunk<'a>(
     let data_version = fields
         .data_version
         .ok_or(CoreError::MissingField("DataVersion"))?;
-    if data_version < MIN_DATA_VERSION_26 {
-        return Err(CoreError::UnsupportedVersion {
-            actual: data_version,
-            min_supported: MIN_DATA_VERSION_26,
-        });
-    }
+    let data_version_u32 =
+        u32::try_from(data_version).map_err(|_| CoreError::InvalidLength(data_version))?;
     let status = fields.status.ok_or(CoreError::MissingField("status"))?;
     let x_pos = fields.x_pos.ok_or(CoreError::MissingField("xPos"))?;
     let y_pos = fields.y_pos.ok_or(CoreError::MissingField("yPos"))?;
@@ -240,7 +261,7 @@ fn finalize_chunk<'a>(
     let inhabited_ticks = u32::try_from(fields.inhabited_time.max(0)).unwrap_or(u32::MAX);
     let meta = ChunkMeta {
         flags: FLAG_EXISTS | full_flag,
-        data_version: data_version as u32,
+        data_version: data_version_u32,
         inhabited_ticks,
         last_update: header.timestamp,
         byte_size: header.byte_size(),

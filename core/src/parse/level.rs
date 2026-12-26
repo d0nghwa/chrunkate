@@ -1,5 +1,4 @@
 use crate::error::CoreError;
-use crate::parse::chunk::MIN_DATA_VERSION_26;
 use crate::parse::mca::{COMPRESSION_GZIP, decompress_payload};
 use crate::parse::nbt::{
     INT_BYTES, NbtCursor, TAG_COMPOUND, TAG_INT, TAG_INT_ARRAY, TAG_LIST, TAG_LONG, TAG_STRING,
@@ -37,13 +36,21 @@ struct LevelFields {
 pub fn parse_level_dat(gzip_bytes: &[u8]) -> Result<LevelInfo, CoreError> {
     let mut nbt = Vec::new();
     decompress_payload(COMPRESSION_GZIP, gzip_bytes, &mut nbt)?;
-    let mut cursor = NbtCursor::new(&nbt);
+    let mut observed_version: Option<i32> = None;
+    parse_level_nbt(&nbt, &mut observed_version).map_err(|err| CoreError::LevelParse {
+        data_version: observed_version.or_else(|| peek_level_data_version(&nbt)),
+        source: Box::new(err),
+    })
+}
+
+fn parse_level_nbt(nbt: &[u8], observed_version: &mut Option<i32>) -> Result<LevelInfo, CoreError> {
+    let mut cursor = NbtCursor::new(nbt);
     cursor.enter_root_compound()?;
     let mut parsed: Option<LevelInfo> = None;
     while let Some((tag, key)) = cursor.next_compound_entry()? {
         if key == "Data" {
             expect_tag(tag, TAG_COMPOUND)?;
-            parsed = Some(read_data_compound(&mut cursor)?);
+            parsed = Some(read_data_compound(&mut cursor, observed_version)?);
         } else {
             cursor.skip_payload(tag)?;
         }
@@ -52,7 +59,10 @@ pub fn parse_level_dat(gzip_bytes: &[u8]) -> Result<LevelInfo, CoreError> {
     parsed.ok_or(CoreError::MissingField("Data"))
 }
 
-fn read_data_compound(cursor: &mut NbtCursor<'_>) -> Result<LevelInfo, CoreError> {
+fn read_data_compound(
+    cursor: &mut NbtCursor<'_>,
+    observed_version: &mut Option<i32>,
+) -> Result<LevelInfo, CoreError> {
     let mut fields = LevelFields::default();
     while let Some((tag, key)) = cursor.next_compound_entry()? {
         match key {
@@ -62,7 +72,9 @@ fn read_data_compound(cursor: &mut NbtCursor<'_>) -> Result<LevelInfo, CoreError
             }
             "DataVersion" => {
                 expect_tag(tag, TAG_INT)?;
-                fields.data_version = Some(cursor.read_i32()?);
+                let dv = cursor.read_i32()?;
+                fields.data_version = Some(dv);
+                *observed_version = Some(dv);
             }
             "Version" => {
                 expect_tag(tag, TAG_COMPOUND)?;
@@ -90,12 +102,6 @@ fn finalize_level(fields: LevelFields) -> Result<LevelInfo, CoreError> {
     let data_version = fields
         .data_version
         .ok_or(CoreError::MissingField("Data.DataVersion"))?;
-    if data_version < MIN_DATA_VERSION_26 {
-        return Err(CoreError::UnsupportedVersion {
-            actual: data_version,
-            min_supported: MIN_DATA_VERSION_26,
-        });
-    }
     Ok(LevelInfo {
         level_name: fields
             .level_name
@@ -108,6 +114,27 @@ fn finalize_level(fields: LevelFields) -> Result<LevelInfo, CoreError> {
         version_history: fields.version_history,
         last_played: fields.last_played,
     })
+}
+
+fn peek_level_data_version(nbt: &[u8]) -> Option<i32> {
+    let mut cursor = NbtCursor::new(nbt);
+    cursor.enter_root_compound().ok()?;
+    while let Some((tag, key)) = cursor.next_compound_entry().ok()? {
+        if key != "Data" {
+            cursor.skip_payload(tag).ok()?;
+            continue;
+        }
+        if tag != TAG_COMPOUND {
+            return None;
+        }
+        while let Some((inner_tag, inner_key)) = cursor.next_compound_entry().ok()? {
+            if inner_key == "DataVersion" && inner_tag == TAG_INT {
+                return cursor.read_i32().ok();
+            }
+            cursor.skip_payload(inner_tag).ok()?;
+        }
+    }
+    None
 }
 
 fn read_version_name(cursor: &mut NbtCursor<'_>) -> Result<String, CoreError> {
