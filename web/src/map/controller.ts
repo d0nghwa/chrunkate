@@ -1,6 +1,7 @@
 import { RegionLoader } from '../workers/loader';
 import type { WorkerPool } from '../workers/pool';
 import type { RegionRequest } from '../workers/scheduler';
+import { chunkSlot } from '../world/chunkMeta';
 import {
   CHUNK_WIDTH,
   type DimensionListing,
@@ -13,8 +14,11 @@ import {
 import {
   type CameraState,
   DEFAULT_PX_PER_BLOCK,
+  blockToChunk,
+  blockToRegion,
   fitBoundsCamera,
   panCamera,
+  screenToWorld,
   visibleRegionBounds,
   worldToScreen,
   zoomCameraAt,
@@ -24,6 +28,7 @@ import { DEFAULT_MAX_FULL_TILES, TileCache } from './tileCache';
 export const LOD_FULL_THRESHOLD_PX = 96;
 const REGION_GRID_THRESHOLD_PX = 24;
 const CHUNK_GRID_THRESHOLD_PX = 12;
+const HOVER_OUTLINE_MIN_CHUNK_PX = 4;
 const PREFETCH_RING_REGIONS = 1;
 const WHEEL_ZOOM_SENSITIVITY = 0.0015;
 const SPAWN_MARKER_RADIUS_PX = 7;
@@ -33,6 +38,7 @@ const LOADING_TILE_COLOR = '#1b2029';
 const ERROR_TILE_COLOR = '#4a1d24';
 const REGION_GRID_COLOR = 'rgba(255, 255, 255, 0.16)';
 const CHUNK_GRID_COLOR = 'rgba(255, 255, 255, 0.08)';
+const HOVER_CHUNK_COLOR = 'rgba(255, 255, 255, 0.85)';
 const EXTERNAL_CHUNK_COLOR = 'rgba(245, 158, 11, 0.45)';
 const SPAWN_COLOR = '#ef4444';
 
@@ -41,8 +47,37 @@ export interface SpawnMarker {
   readonly z: number;
 }
 
+export interface CursorBlock {
+  readonly x: number;
+  readonly z: number;
+}
+
+export interface HoverChunkData {
+  readonly exists: boolean;
+  readonly external: boolean;
+  readonly fullStatus: boolean;
+  readonly dataVersion: number;
+  readonly inhabitedTicks: number;
+  readonly lastUpdate: number;
+  readonly byteSize: number;
+}
+
+export type HoverRegionStatus = 'absent-region' | 'loading' | 'error' | 'loaded';
+
+export interface HoverChunkInfo {
+  readonly chunkX: number;
+  readonly chunkZ: number;
+  readonly rx: number;
+  readonly rz: number;
+  readonly status: HoverRegionStatus;
+  readonly error: string | null;
+  readonly chunk: HoverChunkData | null;
+}
+
 export interface MapControllerOptions {
   readonly maxFullTiles?: number;
+  readonly onCursorBlockChange?: (block: CursorBlock | null) => void;
+  readonly onHoverChunkChange?: (hover: HoverChunkInfo | null) => void;
 }
 
 export class MapController {
@@ -51,6 +86,8 @@ export class MapController {
   private readonly loader: RegionLoader;
   private readonly caches = new Map<string, TileCache>();
   private readonly maxFullTiles: number;
+  private readonly onCursorBlockChange: ((block: CursorBlock | null) => void) | undefined;
+  private readonly onHoverChunkChange: ((hover: HoverChunkInfo | null) => void) | undefined;
   private readonly resizeObserver: ResizeObserver;
   private readonly idleResolvers: (() => void)[] = [];
 
@@ -64,6 +101,8 @@ export class MapController {
   private activePointerId: number | null = null;
   private lastPointerX = 0;
   private lastPointerY = 0;
+  private hoveredChunk: { cx: number; cz: number } | null = null;
+  private lastHoverSignature: string | null = null;
   private disposed = false;
 
   constructor(
@@ -79,6 +118,8 @@ export class MapController {
     this.canvas = canvas;
     this.ctx = ctx;
     this.maxFullTiles = options.maxFullTiles ?? DEFAULT_MAX_FULL_TILES;
+    this.onCursorBlockChange = options.onCursorBlockChange;
+    this.onHoverChunkChange = options.onHoverChunkChange;
     this.loader = new RegionLoader(source, pool, {
       onLoaded: (key, result) => {
         const cache = this.activeCache();
@@ -94,10 +135,12 @@ export class MapController {
           result.metaBuffer,
           this.currentVisibleKeys(),
         );
+        this.emitHoverChunkIfChanged();
         this.requestRender();
       },
       onError: (key, message) => {
         this.activeCache()?.setError(key, message);
+        this.emitHoverChunkIfChanged();
         this.requestRender();
       },
       onIdle: () => this.scheduleIdleFlush(),
@@ -116,6 +159,7 @@ export class MapController {
   ): void {
     this.dimension = dimension;
     this.spawn = spawn;
+    this.clearHover();
     this.loader.setDimension(dimension.id);
     if (!this.caches.has(dimension.id)) {
       this.caches.set(dimension.id, new TileCache(this.maxFullTiles));
@@ -205,6 +249,7 @@ export class MapController {
     this.canvas.addEventListener('pointermove', this.onPointerMove);
     this.canvas.addEventListener('pointerup', this.onPointerEnd);
     this.canvas.addEventListener('pointercancel', this.onPointerEnd);
+    this.canvas.addEventListener('pointerleave', this.onPointerLeave);
     this.canvas.addEventListener('wheel', this.onWheel, { passive: false });
   }
 
@@ -213,6 +258,7 @@ export class MapController {
     this.canvas.removeEventListener('pointermove', this.onPointerMove);
     this.canvas.removeEventListener('pointerup', this.onPointerEnd);
     this.canvas.removeEventListener('pointercancel', this.onPointerEnd);
+    this.canvas.removeEventListener('pointerleave', this.onPointerLeave);
     this.canvas.removeEventListener('wheel', this.onWheel);
   }
 
@@ -228,16 +274,20 @@ export class MapController {
   };
 
   private readonly onPointerMove = (event: PointerEvent): void => {
-    if (event.pointerId !== this.activePointerId) {
+    if (event.pointerId === this.activePointerId) {
+      const dx = event.clientX - this.lastPointerX;
+      const dy = event.clientY - this.lastPointerY;
+      this.lastPointerX = event.clientX;
+      this.lastPointerY = event.clientY;
+      this.camera = panCamera(this.camera, dx, dy);
+      this.scheduleViewport();
+      this.requestRender();
       return;
     }
-    const dx = event.clientX - this.lastPointerX;
-    const dy = event.clientY - this.lastPointerY;
-    this.lastPointerX = event.clientX;
-    this.lastPointerY = event.clientY;
-    this.camera = panCamera(this.camera, dx, dy);
-    this.scheduleViewport();
-    this.requestRender();
+    if (this.activePointerId !== null || !this.dimension) {
+      return;
+    }
+    this.updateHoverFromPointer(event.clientX, event.clientY);
   };
 
   private readonly onPointerEnd = (event: PointerEvent): void => {
@@ -249,6 +299,12 @@ export class MapController {
       this.canvas.releasePointerCapture(event.pointerId);
     }
     this.canvas.classList.remove('dragging');
+  };
+
+  private readonly onPointerLeave = (): void => {
+    if (this.activePointerId === null) {
+      this.clearHover();
+    }
   };
 
   private readonly onWheel = (event: WheelEvent): void => {
@@ -268,6 +324,88 @@ export class MapController {
     this.scheduleViewport();
     this.requestRender();
   };
+
+  private updateHoverFromPointer(clientX: number, clientY: number): void {
+    const rect = this.canvas.getBoundingClientRect();
+    const world = screenToWorld(
+      this.camera,
+      clientX - rect.left,
+      clientY - rect.top,
+      this.viewportWidth,
+      this.viewportHeight,
+    );
+    const blockX = Math.floor(world.wx);
+    const blockZ = Math.floor(world.wz);
+    this.onCursorBlockChange?.({ x: blockX, z: blockZ });
+
+    const cx = blockToChunk(blockX);
+    const cz = blockToChunk(blockZ);
+    if (!this.hoveredChunk || this.hoveredChunk.cx !== cx || this.hoveredChunk.cz !== cz) {
+      this.hoveredChunk = { cx, cz };
+      this.requestRender();
+    }
+    this.emitHoverChunkIfChanged();
+  }
+
+  private clearHover(): void {
+    const hadHover = this.hoveredChunk !== null || this.lastHoverSignature !== null;
+    this.hoveredChunk = null;
+    this.lastHoverSignature = null;
+    if (hadHover) {
+      this.onCursorBlockChange?.(null);
+      this.onHoverChunkChange?.(null);
+      this.requestRender();
+    }
+  }
+
+  private emitHoverChunkIfChanged(): void {
+    if (!this.hoveredChunk || !this.dimension) {
+      return;
+    }
+    const info = this.buildHoverChunkInfo(this.hoveredChunk.cx, this.hoveredChunk.cz);
+    const signature = `${info.chunkX},${info.chunkZ},${info.status},${info.error ?? ''},${info.chunk?.exists ? 1 : 0}`;
+    if (signature === this.lastHoverSignature) {
+      return;
+    }
+    this.lastHoverSignature = signature;
+    this.onHoverChunkChange?.(info);
+  }
+
+  private buildHoverChunkInfo(chunkX: number, chunkZ: number): HoverChunkInfo {
+    const rx = blockToRegion(chunkX * CHUNK_WIDTH);
+    const rz = blockToRegion(chunkZ * CHUNK_WIDTH);
+    const key = regionKey(rx, rz);
+
+    if (!this.dimension?.regions.has(key)) {
+      return { chunkX, chunkZ, rx, rz, status: 'absent-region', error: null, chunk: null };
+    }
+
+    const cache = this.activeCache();
+    const error = cache?.getError(key);
+    if (error !== undefined) {
+      return { chunkX, chunkZ, rx, rz, status: 'error', error, chunk: null };
+    }
+
+    const tile = cache?.get(key);
+    if (!tile) {
+      return { chunkX, chunkZ, rx, rz, status: 'loading', error: null, chunk: null };
+    }
+
+    const slot = chunkSlot(
+      modPositive(chunkX, REGION_CHUNKS_SIDE),
+      modPositive(chunkZ, REGION_CHUNKS_SIDE),
+    );
+    const chunk: HoverChunkData = {
+      exists: tile.meta.exists(slot),
+      external: tile.meta.isExternal(slot),
+      fullStatus: tile.meta.isFullStatus(slot),
+      dataVersion: tile.meta.dataVersion(slot),
+      inhabitedTicks: tile.meta.inhabited(slot),
+      lastUpdate: tile.meta.lastUpdate(slot),
+      byteSize: tile.meta.byteSize(slot),
+    };
+    return { chunkX, chunkZ, rx, rz, status: 'loaded', error: null, chunk };
+  }
 
   private wantFullResolution(): boolean {
     return this.camera.pxPerBlock * REGION_BLOCKS >= LOD_FULL_THRESHOLD_PX;
@@ -383,6 +521,9 @@ export class MapController {
 
     cache.evictFullIfNeeded(visibleKeys);
     this.drawGrids(visible, regionPx, chunkPx);
+    if (this.hoveredChunk && chunkPx >= HOVER_OUTLINE_MIN_CHUNK_PX) {
+      this.drawHoverOutline(this.hoveredChunk.cx, this.hoveredChunk.cz, chunkPx);
+    }
     if (this.spawn) {
       this.drawSpawnMarker(this.spawn);
     }
@@ -424,7 +565,7 @@ export class MapController {
     }
     this.ctx.drawImage(bitmap, topLeft.x, topLeft.y, regionPx, regionPx);
 
-    if (chunkPx >= 4) {
+    if (chunkPx >= HOVER_OUTLINE_MIN_CHUNK_PX) {
       this.drawExternalChunks(tile.meta, topLeft.x, topLeft.y, chunkPx);
     }
   }
@@ -445,6 +586,19 @@ export class MapController {
         this.ctx.fillRect(originX + cx * chunkPx, originY + cz * chunkPx, chunkPx, chunkPx);
       }
     }
+  }
+
+  private drawHoverOutline(cx: number, cz: number, chunkPx: number): void {
+    const pos = worldToScreen(
+      this.camera,
+      cx * CHUNK_WIDTH,
+      cz * CHUNK_WIDTH,
+      this.viewportWidth,
+      this.viewportHeight,
+    );
+    this.ctx.strokeStyle = HOVER_CHUNK_COLOR;
+    this.ctx.lineWidth = 1.5;
+    this.ctx.strokeRect(pos.x, pos.y, chunkPx, chunkPx);
   }
 
   private drawGrids(
@@ -497,18 +651,12 @@ export class MapController {
 
   private drawGridLines(stepBlocks: number, color: string): void {
     const ctx = this.ctx;
-    const minWorldX =
-      Math.floor((this.camera.centerX - this.viewportWidth / (2 * this.camera.pxPerBlock)) / stepBlocks) *
-      stepBlocks;
-    const maxWorldX =
-      Math.ceil((this.camera.centerX + this.viewportWidth / (2 * this.camera.pxPerBlock)) / stepBlocks) *
-      stepBlocks;
-    const minWorldZ =
-      Math.floor((this.camera.centerZ - this.viewportHeight / (2 * this.camera.pxPerBlock)) / stepBlocks) *
-      stepBlocks;
-    const maxWorldZ =
-      Math.ceil((this.camera.centerZ + this.viewportHeight / (2 * this.camera.pxPerBlock)) / stepBlocks) *
-      stepBlocks;
+    const halfW = this.viewportWidth / (2 * this.camera.pxPerBlock);
+    const halfH = this.viewportHeight / (2 * this.camera.pxPerBlock);
+    const minWorldX = Math.floor((this.camera.centerX - halfW) / stepBlocks) * stepBlocks;
+    const maxWorldX = Math.ceil((this.camera.centerX + halfW) / stepBlocks) * stepBlocks;
+    const minWorldZ = Math.floor((this.camera.centerZ - halfH) / stepBlocks) * stepBlocks;
+    const maxWorldZ = Math.ceil((this.camera.centerZ + halfH) / stepBlocks) * stepBlocks;
 
     ctx.strokeStyle = color;
     ctx.lineWidth = 1;
@@ -544,4 +692,8 @@ export class MapController {
     ctx.lineTo(pos.x, pos.y + SPAWN_MARKER_RADIUS_PX);
     ctx.stroke();
   }
+}
+
+function modPositive(value: number, divisor: number): number {
+  return ((value % divisor) + divisor) % divisor;
 }

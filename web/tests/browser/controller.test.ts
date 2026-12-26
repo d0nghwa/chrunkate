@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { worldToScreen } from '../../src/map/camera';
-import { MapController } from '../../src/map/controller';
+import {
+  type CursorBlock,
+  type HoverChunkInfo,
+  MapController,
+} from '../../src/map/controller';
 import { WorkerPool } from '../../src/workers/pool';
 import { CHUNK_WIDTH, REGION_BLOCKS, REGION_CHUNKS, REGION_CHUNKS_SIDE } from '../../src/world/types';
 import {
@@ -197,6 +201,70 @@ describe('MapController Canvas integration', () => {
     controller.setCamera({ centerX: 280, centerZ: 260, pxPerBlock: 0.6 });
     await controller.waitUntilIdle();
     expect(source.readCount('minecraft:overworld', 0, 0)).toBe(1);
+  });
+
+  it('emits hover block and chunk metadata on pointermove and clears on pointerleave', async () => {
+    const canvas = createCanvas();
+    const pool = createPool();
+    const source = await buildFixtureSource();
+    const [overworld] = await source.listDimensions();
+
+    let lastBlock: CursorBlock | null = null;
+    let lastHover: HoverChunkInfo | null = null;
+    const controller = new MapController(canvas, source, pool, {
+      onCursorBlockChange: (block) => {
+        lastBlock = block;
+      },
+      onHoverChunkChange: (hover) => {
+        lastHover = hover;
+      },
+    });
+    cleanups.push(() => controller.dispose());
+    controller.setDimension(overworld!, null, {
+      centerX: -768,
+      centerZ: -768,
+      pxPerBlock: 1,
+    });
+    await controller.waitUntilIdle();
+
+    const tile = controller.getActiveTileCache()?.get('-2,-2');
+    let fullSlot = -1;
+    for (let slot = 0; slot < REGION_CHUNKS; slot += 1) {
+      if (tile!.meta.isFullStatus(slot)) {
+        fullSlot = slot;
+        break;
+      }
+    }
+    expect(fullSlot).toBeGreaterThanOrEqual(0);
+
+    const center = chunkCenterWorld(-2, -2, fullSlot);
+    const screen = worldToScreen(
+      controller.getCamera(),
+      center.wx,
+      center.wz,
+      VIEWPORT_SIZE,
+      VIEWPORT_SIZE,
+    );
+    const rect = canvas.getBoundingClientRect();
+    canvas.dispatchEvent(
+      new PointerEvent('pointermove', {
+        clientX: rect.left + screen.x,
+        clientY: rect.top + screen.y,
+      }),
+    );
+
+    expect(lastBlock).toEqual({ x: Math.floor(center.wx), z: Math.floor(center.wz) });
+    expect(lastHover).not.toBeNull();
+    expect(lastHover!.status).toBe('loaded');
+    expect(lastHover!.rx).toBe(-2);
+    expect(lastHover!.rz).toBe(-2);
+    expect(lastHover!.chunk?.exists).toBe(true);
+    expect(lastHover!.chunk?.fullStatus).toBe(true);
+    expect(lastHover!.chunk?.dataVersion).toBeGreaterThanOrEqual(4786);
+
+    canvas.dispatchEvent(new PointerEvent('pointerleave'));
+    expect(lastBlock).toBeNull();
+    expect(lastHover).toBeNull();
   });
 });
 
