@@ -2,7 +2,7 @@
 
 In-browser Minecraft: Java Edition chunk pruner. World files stay on your device — parsing, rendering, selection, and `.zip` export all run locally in the browser via Rust/WASM and Web Workers.
 
-https://github.com/user-attachments/assets/2c8b4726-5631-4843-a31a-a3f8c816b0c6
+https://github.com/user-attachments/assets/3eaec588-e5a3-46aa-ba02-d9948a071805
 
 ## Run locally
 
