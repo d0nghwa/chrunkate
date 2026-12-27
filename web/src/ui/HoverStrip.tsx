@@ -1,5 +1,6 @@
 import type { RefObject } from 'react';
-import type { HoverChunkData, HoverChunkInfo } from '../map/controller';
+import { cn } from '@/lib/utils';
+import type { HoverChunkData, HoverChunkInfo } from '@/map/controller';
 import { formatBytes, formatTicks, formatUnixSeconds } from './format';
 
 export interface HoverStripProps {
@@ -9,45 +10,69 @@ export interface HoverStripProps {
 
 export function HoverStrip({ blockCoordsRef, hover }: HoverStripProps) {
   return (
-    <footer className="hover-strip" data-testid="hover-strip">
-      <span className="strip-item">
-        <span className="strip-label">Block</span>
-        <span ref={blockCoordsRef} className="strip-value">
-          —
-        </span>
-      </span>
+    <footer
+      data-testid="hover-strip"
+      className="relative z-30 flex h-7 shrink-0 items-center justify-between gap-3 border-t border-border-outer bg-surface-hud px-3 font-mono text-mono-sm text-fg-muted tabular-nums"
+    >
+      <div className="flex min-w-0 items-center gap-2 overflow-hidden whitespace-nowrap">
+        <TelemetryItem label="Block">
+          <span ref={blockCoordsRef} className="font-medium text-fg">
+            —
+          </span>
+        </TelemetryItem>
 
-      {hover && (
-        <>
-          <span className="strip-sep" aria-hidden="true" />
-          <span className="strip-item">
-            <span className="strip-label">Chunk</span>
-            <span className="strip-value">
-              {hover.chunkX}, {hover.chunkZ}
-            </span>
-          </span>
-          <span className="strip-item">
-            <span className="strip-label">Region</span>
-            <span className="strip-value">
-              r.{hover.rx}.{hover.rz}.mca
-            </span>
-          </span>
-          <span className="strip-sep" aria-hidden="true" />
-          {renderStatus(hover)}
-        </>
-      )}
+        {hover && (
+          <>
+            <Pipe />
+            <TelemetryItem label="Chunk">
+              <strong className="font-medium text-fg">
+                {hover.chunkX}, {hover.chunkZ}
+              </strong>
+            </TelemetryItem>
+            <Pipe />
+            <TelemetryItem label="Region">
+              <strong className="font-medium text-fg">
+                r.{hover.rx}.{hover.rz}.mca
+              </strong>
+            </TelemetryItem>
+            <Pipe />
+            {renderStatus(hover)}
+          </>
+        )}
+      </div>
+
+      <span className="shrink-0 whitespace-nowrap font-mono text-mono-sm text-fg-muted">
+        X: Toggle Prune/Keep · Space+Drag: Pan
+      </span>
     </footer>
+  );
+}
+
+function TelemetryItem({ label, children }: { readonly label: string; readonly children: React.ReactNode }) {
+  return (
+    <span className="inline-flex items-center gap-1">
+      <span className="text-fg-muted">{label}</span>
+      {children}
+    </span>
+  );
+}
+
+function Pipe() {
+  return (
+    <span aria-hidden="true" className="text-border-outer">
+      |
+    </span>
   );
 }
 
 function renderStatus(hover: HoverChunkInfo) {
   switch (hover.status) {
     case 'absent-region':
-      return <span className="strip-muted">No region</span>;
+      return <span className="text-fg-muted">No region</span>;
     case 'loading':
-      return <span className="strip-muted">Loading…</span>;
+      return <span className="text-fg-muted">Loading…</span>;
     case 'error':
-      return <span className="strip-error">{hover.error}</span>;
+      return <span className="text-error-accent">{hover.error}</span>;
     case 'loaded':
       return renderChunkDetails(hover.chunk);
   }
@@ -55,45 +80,44 @@ function renderStatus(hover: HoverChunkInfo) {
 
 function renderChunkDetails(chunk: HoverChunkData | null) {
   if (!chunk || !chunk.exists) {
-    return <span className="strip-muted">Empty chunk</span>;
+    return <span className="text-fg-muted">Empty chunk</span>;
   }
   if (chunk.external) {
     return (
       <>
-        <span className="strip-badge warn">External .mcc</span>
-        <span className="strip-item">
-          <span className="strip-label">Updated</span>
-          <span className="strip-value">{formatUnixSeconds(chunk.lastUpdate)}</span>
-        </span>
-        <span className="strip-item">
-          <span className="strip-label">Size</span>
-          <span className="strip-value">{formatBytes(chunk.byteSize)}</span>
-        </span>
+        <span className="rounded-sm bg-warn-bg px-1.5 py-0.5 text-warn-fg">External .mcc</span>
+        <TelemetryItem label="Updated">
+          <strong className="font-medium text-fg">{formatUnixSeconds(chunk.lastUpdate)}</strong>
+        </TelemetryItem>
+        <TelemetryItem label="Size">
+          <strong className="font-medium text-fg">{formatBytes(chunk.byteSize)}</strong>
+        </TelemetryItem>
       </>
     );
   }
 
   return (
     <>
-      <span className={chunk.fullStatus ? 'strip-badge ok' : 'strip-badge'}>
-        {chunk.fullStatus ? 'Full' : 'Partial'}
+      <span
+        className={cn(
+          'rounded-sm px-1.5 py-0.5',
+          chunk.fullStatus ? 'bg-success-bg text-success-fg' : 'bg-surface-raised text-fg-muted',
+        )}
+      >
+        {chunk.fullStatus ? 'Complete' : 'Unfinished'}
       </span>
-      <span className="strip-item">
-        <span className="strip-label">Inhabited</span>
-        <span className="strip-value">{formatTicks(chunk.inhabitedTicks)}</span>
-      </span>
-      <span className="strip-item">
-        <span className="strip-label">Updated</span>
-        <span className="strip-value">{formatUnixSeconds(chunk.lastUpdate)}</span>
-      </span>
-      <span className="strip-item">
-        <span className="strip-label">Size</span>
-        <span className="strip-value">{formatBytes(chunk.byteSize)}</span>
-      </span>
-      <span className="strip-item">
-        <span className="strip-label">DV</span>
-        <span className="strip-value">{chunk.dataVersion}</span>
-      </span>
+      <TelemetryItem label="Inhabited">
+        <strong className="font-medium text-fg">{formatTicks(chunk.inhabitedTicks)}</strong>
+      </TelemetryItem>
+      <TelemetryItem label="Updated">
+        <strong className="font-medium text-fg">{formatUnixSeconds(chunk.lastUpdate)}</strong>
+      </TelemetryItem>
+      <TelemetryItem label="Size">
+        <strong className="font-medium text-fg">{formatBytes(chunk.byteSize)}</strong>
+      </TelemetryItem>
+      <TelemetryItem label="DV">
+        <strong className="font-medium text-fg">{chunk.dataVersion}</strong>
+      </TelemetryItem>
     </>
   );
 }

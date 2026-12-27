@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { SelectionStore } from '../../src/edit/selectionStore';
 import { worldToScreen } from '../../src/map/camera';
 import {
+  BACKGROUND_COLOR,
   type CursorBlock,
   type HoverChunkInfo,
   MapController,
@@ -18,7 +19,11 @@ import {
 } from './fixtures';
 
 const VIEWPORT_SIZE = 512;
-const BG_RGB = [18, 21, 26] as const;
+const BG_RGB = [
+  Number.parseInt(BACKGROUND_COLOR.slice(1, 3), 16),
+  Number.parseInt(BACKGROUND_COLOR.slice(3, 5), 16),
+  Number.parseInt(BACKGROUND_COLOR.slice(5, 7), 16),
+] as const;
 
 describe('MapController Canvas integration', () => {
   const cleanups: (() => void)[] = [];
@@ -500,6 +505,87 @@ describe('MapController Canvas integration', () => {
 
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(progressAfterSettle).toBe(0);
+  });
+
+  it('zooms around viewport center, resets zoom, and notifies onCameraChange', async () => {
+    const canvas = createCanvas();
+    const pool = createPool();
+    const source = new MemoryWorldSource(new Uint8Array(0), [], new Map());
+    const seenZooms: number[] = [];
+    const controller = new MapController(canvas, source, pool, {
+      onCameraChange: (camera) => {
+        seenZooms.push(camera.pxPerBlock);
+      },
+    });
+    cleanups.push(() => controller.dispose());
+
+    controller.setCamera({ centerX: 100, centerZ: -50, pxPerBlock: 0.5 });
+    controller.zoomBy(2);
+    expect(controller.getCamera().pxPerBlock).toBeCloseTo(1, 5);
+    expect(controller.getCamera().centerX).toBeCloseTo(100, 5);
+    expect(controller.getCamera().centerZ).toBeCloseTo(-50, 5);
+
+    controller.zoomBy(1.5);
+    expect(controller.getCamera().pxPerBlock).toBeCloseTo(1.5, 5);
+
+    controller.resetZoom();
+    expect(controller.getCamera().pxPerBlock).toBe(1);
+    expect(seenZooms).toEqual([0.5, 1, 1.5, 1]);
+  });
+
+  it('fills chunk-wise circle preview beyond the legacy 4096-chunk radius', async () => {
+    const canvas = createCanvas();
+    const pool = createPool();
+    const source = new MemoryWorldSource(new Uint8Array(0), [], new Map());
+    const selection = new SelectionStore();
+    const controller = new MapController(canvas, source, pool, { selection });
+    cleanups.push(() => controller.dispose());
+
+    const dim = createDimensionListing('minecraft:overworld', [{ rx: 0, rz: 0 }]);
+    controller.setDimension(dim, null, { centerX: 0, centerZ: 0, pxPerBlock: 0.25 });
+    controller.setTool('circle');
+    await controller.waitUntilIdle();
+
+    const rect = canvas.getBoundingClientRect();
+    const centerScreen = worldToScreen(controller.getCamera(), 8, 8, VIEWPORT_SIZE, VIEWPORT_SIZE);
+    const edgeScreen = worldToScreen(
+      controller.getCamera(),
+      48 * CHUNK_WIDTH + 8,
+      8,
+      VIEWPORT_SIZE,
+      VIEWPORT_SIZE,
+    );
+
+    canvas.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        pointerId: 10,
+        button: 0,
+        clientX: rect.left + centerScreen.x,
+        clientY: rect.top + centerScreen.y,
+      }),
+    );
+    canvas.dispatchEvent(
+      new PointerEvent('pointermove', {
+        pointerId: 10,
+        button: 0,
+        clientX: rect.left + edgeScreen.x,
+        clientY: rect.top + edgeScreen.y,
+      }),
+    );
+    await controller.waitUntilIdle();
+
+    const insideScreen = worldToScreen(
+      controller.getCamera(),
+      20 * CHUNK_WIDTH + 8,
+      15 * CHUNK_WIDTH + 8,
+      VIEWPORT_SIZE,
+      VIEWPORT_SIZE,
+    );
+    const pixel = readCssPixel(canvas, insideScreen.x, insideScreen.y);
+    expect(pixel[0]).toBeGreaterThan(BG_RGB[0] + 15);
+    expect(pixel[1]).toBeLessThan(pixel[0]);
+
+    controller.cancelActiveDrag();
   });
 });
 

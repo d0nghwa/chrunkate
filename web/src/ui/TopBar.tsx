@@ -1,45 +1,34 @@
-import { NETHER_DIMENSION_ID, type NetherViewMode } from '../workers/protocol';
-import type { ExportProgress, ExportSummary } from '../world/exporter';
-import type { DimensionListing, LevelInfo } from '../world/types';
-import { formatBytes, formatDimensionLabel } from './format';
+import { Button } from '@/components/ui/button';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { cn } from '@/lib/utils';
+import type { ExportProgress, ExportSummary } from '@/world/exporter';
+import type { LevelInfo } from '@/world/types';
+import { Icon } from './Icon';
+import { ShortcutsPopover } from './ShortcutsPopover';
+import type { ScanProgress } from './ToolBar';
+import { formatBytes } from './format';
 
-const NETHER_VIEW_OPTIONS: readonly {
-  readonly value: NetherViewMode;
+export interface DimensionPruneCount {
+  readonly id: string;
   readonly label: string;
-  readonly title: string;
-}[] = [
-  {
-    value: 'auto',
-    label: 'Auto',
-    title: 'Show roof builds (Y ≥ 128) and skip ceiling to first cavern',
-  },
-  {
-    value: 'roof',
-    label: 'Roof',
-    title: 'Top-down view from Y = 255 (Nether roof)',
-  },
-  {
-    value: 'y64',
-    label: 'Y ≤ 64',
-    title: 'Horizontal slice from Y = 64 downward',
-  },
-];
+  readonly count: number;
+}
 
 export interface TopBarProps {
   readonly opening: boolean;
   readonly levelInfo: LevelInfo | null;
-  readonly dimensions: readonly DimensionListing[];
-  readonly activeDimensionId: string | null;
-  readonly netherView: NetherViewMode;
+  readonly worldSizeBytes: number;
   readonly totalSelectedCount: number;
+  readonly dimensionCounts: readonly DimensionPruneCount[];
+  readonly scanProgress: ScanProgress | null;
   readonly canExport: boolean;
   readonly exportBusy: boolean;
   readonly exportProgress: ExportProgress | null;
   readonly exportSummary: ExportSummary | null;
   readonly error: string | null;
+  readonly shortcutsOpen: boolean;
+  readonly onShortcutsOpenChange: (open: boolean) => void;
   readonly onOpenWorld: () => void;
-  readonly onSelectDimension: (dimensionId: string) => void;
-  readonly onNetherViewChange: (view: NetherViewMode) => void;
   readonly onExport: () => void;
   readonly onDismissExportSummary: () => void;
   readonly onDismissError: () => void;
@@ -48,151 +37,151 @@ export interface TopBarProps {
 export function TopBar({
   opening,
   levelInfo,
-  dimensions,
-  activeDimensionId,
-  netherView,
+  worldSizeBytes,
   totalSelectedCount,
+  dimensionCounts,
+  scanProgress,
   canExport,
   exportBusy,
   exportProgress,
   exportSummary,
   error,
+  shortcutsOpen,
+  onShortcutsOpenChange,
   onOpenWorld,
-  onSelectDimension,
-  onNetherViewChange,
   onExport,
   onDismissExportSummary,
   onDismissError,
 }: TopBarProps) {
   const exportDisabled = exportBusy || !canExport || totalSelectedCount === 0;
-  const exportTitle = !canExport
-    ? 'Streaming export requires OPFS support in this browser'
+  const exportTooltipDescription = !canExport
+    ? 'Streaming export requires OPFS support in this browser.'
     : totalSelectedCount === 0
-      ? 'Select chunks to truncate before exporting'
-      : `Download pruned world .zip (${totalSelectedCount.toLocaleString('en-US')} chunks selected)`;
+      ? 'Mark chunks to prune before exporting.'
+      : 'Creates a non-destructive .zip archive with pruned chunks removed. Your original world folder stays untouched.';
+  const breakdown = dimensionCounts
+    .map((entry) => `${entry.label}: ${entry.count.toLocaleString('en-US')}`)
+    .join(' · ');
 
   return (
-    <header className="top-bar">
-      <div className="top-bar-group">
-        <button
-          type="button"
-          className="btn btn-primary"
+    <header className="relative z-30 flex items-center justify-between gap-4 border-b border-border-outer bg-surface-hud px-4 py-2">
+      <div className="flex min-w-0 items-center gap-3">
+        <Button
+          variant="primary"
           disabled={opening || exportBusy}
           onClick={onOpenWorld}
         >
-          {opening ? 'Opening…' : 'Open World'}
-        </button>
+          <Icon name="folder_open" />
+          <span>{opening ? 'Opening…' : 'Open World'}</span>
+        </Button>
 
-        {activeDimensionId === NETHER_DIMENSION_ID && (
-        <div className="dimension-tabs" role="group" aria-label="Nether slice">
-          {NETHER_VIEW_OPTIONS.map((option) => {
-            const active = netherView === option.value;
-            return (
-              <button
-                key={option.value}
-                type="button"
-                className={active ? 'btn btn-tab active' : 'btn btn-tab'}
-                aria-pressed={active}
-                title={option.title}
-                disabled={exportBusy}
-                onClick={() => onNetherViewChange(option.value)}
-              >
-                {option.label}
-              </button>
-            );
-          })}
-        </div>
-      )}
-
-      {levelInfo && (
-          <div className="world-meta" data-testid="world-meta">
-            <span className="world-name">{levelInfo.levelName}</span>
-            <span className="world-version">{levelInfo.versionName}</span>
+        {levelInfo && (
+          <div className="flex min-w-0 items-center gap-2 px-1" data-testid="world-meta">
+            <span className="truncate text-title-md text-fg">{levelInfo.levelName}</span>
+            <span className="shrink-0 rounded-sm bg-surface-raised px-2 py-0.5 font-mono text-mono-sm text-fg-muted tabular-nums">
+              {levelInfo.versionName} · {formatBytes(worldSizeBytes)}
+            </span>
           </div>
         )}
       </div>
 
-      {dimensions.length > 0 && (
-        <nav className="dimension-tabs" aria-label="Dimensions">
-          {dimensions.map((dim) => {
-            const active = dim.id === activeDimensionId;
-            return (
-              <button
-                key={dim.id}
-                type="button"
-                className={active ? 'btn btn-tab active' : 'btn btn-tab'}
-                aria-pressed={active}
-                disabled={exportBusy}
-                onClick={() => onSelectDimension(dim.id)}
-              >
-                {formatDimensionLabel(dim.id)}
-                <span className="tab-count">{dim.regions.size}</span>
-              </button>
-            );
-          })}
-        </nav>
-      )}
-
-      {activeDimensionId === NETHER_DIMENSION_ID && (
-        <div className="dimension-tabs" role="group" aria-label="Nether slice">
-          {NETHER_VIEW_OPTIONS.map((option) => {
-            const active = netherView === option.value;
-            return (
-              <button
-                key={option.value}
-                type="button"
-                className={active ? 'btn btn-tab active' : 'btn btn-tab'}
-                aria-pressed={active}
-                title={option.title}
-                disabled={exportBusy}
-                onClick={() => onNetherViewChange(option.value)}
-              >
-                {option.label}
-              </button>
-            );
-          })}
-        </div>
-      )}
-
       {levelInfo && (
-        <button
-          type="button"
-          className="btn"
-          disabled={exportDisabled}
-          title={exportTitle}
-          onClick={onExport}
-        >
-          {exportProgress
-            ? `Exporting ${exportProgress.completed}/${exportProgress.total}…`
-            : 'Export .zip'}
-        </button>
-      )}
+        <div className="flex shrink-0 items-center gap-3">
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <div
+                tabIndex={0}
+                className="inline-flex cursor-default items-center gap-2 rounded-lg border-0 bg-surface-well px-3 py-1.5 font-mono text-mono-md text-fg tabular-nums"
+              >
+                <span
+                  role="status"
+                  aria-label="Chunks marked to prune"
+                  className={cn(
+                    'size-2 shrink-0 rounded-full',
+                    totalSelectedCount > 0 ? 'bg-prune-dot' : 'bg-outline-strong',
+                  )}
+                />
+                <span data-testid="selection-count">
+                  {scanProgress
+                    ? `Scanning ${scanProgress.scanned}/${scanProgress.total}…`
+                    : `${totalSelectedCount.toLocaleString('en-US')} to prune`}
+                </span>
+              </div>
+            </TooltipTrigger>
+            <TooltipContent
+              side="bottom"
+              align="end"
+              title="Chunks to Prune"
+              description={breakdown ? `Total across all dimensions — ${breakdown}.` : undefined}
+            />
+          </Tooltip>
 
-      {exportSummary && !error && (
-        <div className="status-banner" role="status" data-testid="export-summary">
-          <span className="status-text">{formatExportSummary(exportSummary)}</span>
-          <button
-            type="button"
-            className="btn-dismiss"
-            aria-label="Dismiss export status"
-            onClick={onDismissExportSummary}
-          >
-            ×
-          </button>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span
+                className="inline-flex"
+                {...(exportDisabled ? { tabIndex: 0 } : {})}
+              >
+                <Button variant="primary" disabled={exportDisabled} onClick={onExport}>
+                  <Icon name="download" />
+                  <span>
+                    {exportProgress
+                      ? `Exporting ${exportProgress.completed}/${exportProgress.total}…`
+                      : 'Export .zip'}
+                  </span>
+                </Button>
+              </span>
+            </TooltipTrigger>
+            <TooltipContent
+              side="bottom"
+              align="end"
+              title="Export pruned world (.zip)"
+              description={exportTooltipDescription}
+            />
+          </Tooltip>
+
+          <ShortcutsPopover open={shortcutsOpen} onOpenChange={onShortcutsOpenChange} />
         </div>
       )}
 
-      {error && (
-        <div className="error-banner" role="alert">
-          <span className="error-text">{error}</span>
-          <button
-            type="button"
-            className="btn-dismiss"
-            aria-label="Dismiss error"
-            onClick={onDismissError}
-          >
-            ×
-          </button>
+      {(exportSummary || error) && (
+        <div className="pointer-events-none absolute top-full left-4 z-40 mt-2 flex max-w-lg flex-col gap-2">
+          {exportSummary && !error && (
+            <div
+              role="status"
+              data-testid="export-summary"
+              className="pointer-events-auto flex items-center gap-2 rounded-lg border border-border-outer bg-surface-hud/95 px-3 py-2 text-body-sm text-fg shadow-hud backdrop-blur-sm"
+            >
+              <span className="min-w-0 truncate">{formatExportSummary(exportSummary)}</span>
+              <Button
+                variant="iconGhost"
+                size="iconSm"
+                aria-label="Dismiss export status"
+                onClick={onDismissExportSummary}
+                className="size-6"
+              >
+                <Icon name="close" className="size-4" />
+              </Button>
+            </div>
+          )}
+
+          {error && (
+            <div
+              role="alert"
+              className="pointer-events-auto flex items-center gap-2 rounded-lg border border-error-accent/40 bg-error-bg px-3 py-2 text-body-sm text-error-fg shadow-hud"
+            >
+              <span className="min-w-0 break-words">{error}</span>
+              <Button
+                variant="iconGhost"
+                size="iconSm"
+                aria-label="Dismiss error"
+                onClick={onDismissError}
+                className="size-6 text-error-fg hover:bg-prune hover:text-prune-fg"
+              >
+                <Icon name="close" className="size-4" />
+              </Button>
+            </div>
+          )}
         </div>
       )}
     </header>

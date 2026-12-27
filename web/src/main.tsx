@@ -1,3 +1,5 @@
+import '@fontsource-variable/open-sans';
+import '@fontsource-variable/red-hat-mono';
 import './styles.css';
 
 import { StrictMode } from 'react';

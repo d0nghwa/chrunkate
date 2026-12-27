@@ -10,7 +10,7 @@ import {
 const TICKS_PER_SECOND = 20;
 const BYTES_PER_KIB = 1024;
 
-export type CompareOp = '<' | '<=' | '>' | '>=';
+export type CompareOp = '<' | '<=' | '=' | '>' | '>=';
 export type FilterStatus = 'any' | 'full' | 'partial';
 
 export interface NumericClause {
@@ -35,6 +35,16 @@ export interface FilterApplyResult {
 export function createDefaultFilterCriteria(): FilterCriteria {
   return {
     inhabited: { enabled: true, op: '<', value: 60 },
+    dataVersion: { enabled: false, op: '<', value: 5141 },
+    byteSize: { enabled: false, op: '<', value: 16 },
+    lastUpdate: { enabled: false, op: '<', value: 0 },
+    status: 'any',
+  };
+}
+
+export function createEmptyFilterCriteria(): FilterCriteria {
+  return {
+    inhabited: { enabled: false, op: '<', value: 60 },
     dataVersion: { enabled: false, op: '<', value: 5141 },
     byteSize: { enabled: false, op: '<', value: 16 },
     lastUpdate: { enabled: false, op: '<', value: 0 },
@@ -135,6 +145,8 @@ function compare(actual: number, op: CompareOp, target: number): boolean {
       return actual < target;
     case '<=':
       return actual <= target;
+    case '=':
+      return actual === target;
     case '>':
       return actual > target;
     case '>=':

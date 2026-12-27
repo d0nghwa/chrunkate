@@ -138,7 +138,19 @@ describe('filter engine', () => {
     expect(store.selectedCount(dim)).toBe(1);
     expect(store.isSelected(dim, 1, 0)).toBe(true);
 
+    const exactVersion = applyFilterToDimension(
+      store,
+      dim,
+      metas,
+      { ...inactiveCriteria(), dataVersion: { enabled: true, op: '=', value: 5023 } },
+      'replace',
+    );
+    expect(exactVersion).toEqual({ matchedChunks: 1, changed: true });
+    expect(store.isSelected(dim, 0, 0)).toBe(true);
+    expect(store.isSelected(dim, 1, 0)).toBe(false);
+
     expect(store.undo()).toBe(true);
-    expect(store.selectedCount(dim)).toBe(2);
+    expect(store.selectedCount(dim)).toBe(1);
+    expect(store.isSelected(dim, 1, 0)).toBe(true);
   });
 });

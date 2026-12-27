@@ -1,3 +1,5 @@
+import { fileURLToPath, URL } from 'node:url';
+import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { playwright } from '@vitest/browser-playwright';
 import { defineConfig } from 'vitest/config';
@@ -5,7 +7,12 @@ import { defineConfig } from 'vitest/config';
 const CHROME_PATH = process.env.CHROME_PATH ?? '/usr/bin/google-chrome';
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [tailwindcss(), react()],
+  resolve: {
+    alias: {
+      '@': fileURLToPath(new URL('./src', import.meta.url)),
+    },
+  },
   worker: {
     format: 'es',
   },

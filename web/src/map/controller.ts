@@ -49,23 +49,23 @@ const HOVER_OUTLINE_MIN_CHUNK_PX = 4;
 const PREFETCH_RING_REGIONS = 1;
 const WHEEL_ZOOM_SENSITIVITY = 0.0015;
 const SPAWN_MARKER_RADIUS_PX = 7;
-const MAX_CIRCLE_PREVIEW_CHUNKS = 4096;
 const BITS_PER_BYTE = 8;
 const MIDDLE_MOUSE_BUTTON = 1;
 
-export const BACKGROUND_COLOR = '#12151a';
-const LOADING_TILE_COLOR = '#1b2029';
+export const BACKGROUND_COLOR = '#0c0b0b';
+const LOADING_TILE_COLOR = '#1e1d1c';
 const ERROR_TILE_COLOR = '#4a1d24';
-const REGION_GRID_COLOR = 'rgba(255, 255, 255, 0.16)';
-const CHUNK_GRID_COLOR = 'rgba(255, 255, 255, 0.08)';
-const HOVER_CHUNK_COLOR = 'rgba(255, 255, 255, 0.85)';
+const REGION_GRID_COLOR = 'rgba(244, 243, 242, 0.13)';
+const CHUNK_GRID_COLOR = 'rgba(244, 243, 242, 0.06)';
+const HOVER_CHUNK_COLOR = 'rgba(244, 243, 242, 0.85)';
 const EXTERNAL_CHUNK_COLOR = 'rgba(245, 158, 11, 0.45)';
-const SELECTION_FILL_COLOR = 'rgba(239, 68, 68, 0.42)';
-const PREVIEW_ADD_FILL = 'rgba(239, 68, 68, 0.25)';
-const PREVIEW_ADD_STROKE = 'rgba(248, 113, 113, 0.95)';
-const PREVIEW_REMOVE_FILL = 'rgba(59, 130, 246, 0.25)';
-const PREVIEW_REMOVE_STROKE = 'rgba(96, 165, 250, 0.95)';
-const SPAWN_COLOR = '#ef4444';
+const SELECTION_FILL_COLOR = 'rgba(201, 59, 73, 0.42)';
+const PREVIEW_ADD_FILL = 'rgba(118, 0, 12, 0.28)';
+const PREVIEW_ADD_STROKE = '#e03a4a';
+const PREVIEW_REMOVE_FILL = 'rgba(134, 187, 216, 0.24)';
+const PREVIEW_REMOVE_STROKE = '#86bbd8';
+const SPAWN_COLOR = '#e03a4a';
+const ZOOM_RESET_PX_PER_BLOCK = 1;
 
 export type MapTool = 'pan' | 'square' | 'circle' | 'brush';
 
@@ -106,6 +106,7 @@ export interface MapControllerOptions {
   readonly selection?: SelectionStore;
   readonly onCursorBlockChange?: (block: CursorBlock | null) => void;
   readonly onHoverChunkChange?: (hover: HoverChunkInfo | null) => void;
+  readonly onCameraChange?: (camera: CameraState) => void;
 }
 
 type DragAction =
@@ -126,6 +127,7 @@ export class MapController {
   private readonly unsubscribeSelection: (() => void) | null;
   private readonly onCursorBlockChange: ((block: CursorBlock | null) => void) | undefined;
   private readonly onHoverChunkChange: ((hover: HoverChunkInfo | null) => void) | undefined;
+  private readonly onCameraChange: ((camera: CameraState) => void) | undefined;
   private readonly resizeObserver: ResizeObserver;
   private readonly idleResolvers: (() => void)[] = [];
 
@@ -170,6 +172,7 @@ export class MapController {
       : null;
     this.onCursorBlockChange = options.onCursorBlockChange;
     this.onHoverChunkChange = options.onHoverChunkChange;
+    this.onCameraChange = options.onCameraChange;
     this.loader = new RegionLoader(source, pool, {
       onLoaded: (key, result) => {
         const cache = this.activeCache();
@@ -216,9 +219,7 @@ export class MapController {
     if (!this.caches.has(dimension.id)) {
       this.caches.set(dimension.id, new TileCache(this.maxFullTiles));
     }
-    this.camera = initialCamera ?? this.initialCamera(dimension, spawn);
-    this.scheduleViewport();
-    this.requestRender();
+    this.setCamera(initialCamera ?? this.initialCamera(dimension, spawn));
   }
 
   setNetherView(view: NetherViewMode): void {
@@ -366,8 +367,31 @@ export class MapController {
 
   setCamera(camera: CameraState): void {
     this.camera = camera;
+    this.onCameraChange?.(camera);
     this.scheduleViewport();
     this.requestRender();
+  }
+
+  zoomBy(factor: number): void {
+    if (this.viewportWidth <= 0 || this.viewportHeight <= 0) {
+      return;
+    }
+    const next = zoomCameraAt(
+      this.camera,
+      factor,
+      this.viewportWidth / 2,
+      this.viewportHeight / 2,
+      this.viewportWidth,
+      this.viewportHeight,
+    );
+    if (next !== this.camera) {
+      this.setCamera(next);
+    }
+  }
+
+  resetZoom(pxPerBlock = ZOOM_RESET_PX_PER_BLOCK): void {
+    const next = { centerX: this.camera.centerX, centerZ: this.camera.centerZ, pxPerBlock };
+    this.setCamera(next);
   }
 
   getActiveTileCache(): TileCache | null {
@@ -439,7 +463,7 @@ export class MapController {
     this.canvas.width = Math.round(width * dpr);
     this.canvas.height = Math.round(height * dpr);
     this.scheduleViewport();
-    this.requestRender();
+    this.drawFrame();
   }
 
   private bindInputListeners(): void {
@@ -538,9 +562,7 @@ export class MapController {
       const dy = event.clientY - this.lastPointerY;
       this.lastPointerX = event.clientX;
       this.lastPointerY = event.clientY;
-      this.camera = panCamera(this.camera, dx, dy);
-      this.scheduleViewport();
-      this.requestRender();
+      this.setCamera(panCamera(this.camera, dx, dy));
       return;
     }
 
@@ -659,7 +681,7 @@ export class MapController {
     const sx = event.clientX - rect.left;
     const sy = event.clientY - rect.top;
     const factor = Math.exp(-event.deltaY * WHEEL_ZOOM_SENSITIVITY);
-    this.camera = zoomCameraAt(
+    const next = zoomCameraAt(
       this.camera,
       factor,
       sx,
@@ -667,8 +689,9 @@ export class MapController {
       this.viewportWidth,
       this.viewportHeight,
     );
-    this.scheduleViewport();
-    this.requestRender();
+    if (next !== this.camera) {
+      this.setCamera(next);
+    }
   };
 
   private clientToChunk(clientX: number, clientY: number): ChunkCoord {
@@ -1012,20 +1035,31 @@ export class MapController {
     mode: SelectMode,
     chunkPx: number,
   ): void {
-    const chunks = circleChunks(center, edge);
+    const dx = edge.cx - center.cx;
+    const dz = edge.cz - center.cz;
+    const radiusSq = dx * dx + dz * dz;
+    const bound = Math.floor(Math.sqrt(radiusSq));
+    const visible = visibleRegionBounds(this.camera, this.viewportWidth, this.viewportHeight);
+    const minOz = Math.max(-bound, visible.minRz * REGION_CHUNKS_SIDE - center.cz);
+    const maxOz = Math.min(bound, (visible.maxRz + 1) * REGION_CHUNKS_SIDE - 1 - center.cz);
+
     this.ctx.fillStyle = mode === 'add' ? PREVIEW_ADD_FILL : PREVIEW_REMOVE_FILL;
-    if (chunks.length <= MAX_CIRCLE_PREVIEW_CHUNKS) {
-      for (const chunk of chunks) {
-        const pos = worldToScreen(
-          this.camera,
-          chunk.cx * CHUNK_WIDTH,
-          chunk.cz * CHUNK_WIDTH,
-          this.viewportWidth,
-          this.viewportHeight,
-        );
-        this.ctx.fillRect(pos.x, pos.y, chunkPx, chunkPx);
+    for (let oz = minOz; oz <= maxOz; oz += 1) {
+      const rem = radiusSq - oz * oz;
+      if (rem < 0) {
+        continue;
       }
+      const halfWidth = exactFloorSqrt(rem);
+      const pos = worldToScreen(
+        this.camera,
+        (center.cx - halfWidth) * CHUNK_WIDTH,
+        (center.cz + oz) * CHUNK_WIDTH,
+        this.viewportWidth,
+        this.viewportHeight,
+      );
+      this.ctx.fillRect(pos.x, pos.y, (halfWidth * 2 + 1) * chunkPx, chunkPx);
     }
+
     const centerPx = worldToScreen(
       this.camera,
       (center.cx + 0.5) * CHUNK_WIDTH,
@@ -1033,7 +1067,7 @@ export class MapController {
       this.viewportWidth,
       this.viewportHeight,
     );
-    const radiusPx = (Math.hypot(edge.cx - center.cx, edge.cz - center.cz) + 0.5) * chunkPx;
+    const radiusPx = (Math.hypot(dx, dz) + 0.5) * chunkPx;
     this.ctx.strokeStyle = mode === 'add' ? PREVIEW_ADD_STROKE : PREVIEW_REMOVE_STROKE;
     this.ctx.lineWidth = 1.5;
     this.ctx.beginPath();
@@ -1193,6 +1227,17 @@ export class MapController {
     ctx.lineTo(pos.x, pos.y + SPAWN_MARKER_RADIUS_PX);
     ctx.stroke();
   }
+}
+
+function exactFloorSqrt(value: number): number {
+  let root = Math.floor(Math.sqrt(value));
+  while ((root + 1) * (root + 1) <= value) {
+    root += 1;
+  }
+  while (root * root > value) {
+    root -= 1;
+  }
+  return root;
 }
 
 function flipSelectMode(mode: SelectMode): SelectMode {

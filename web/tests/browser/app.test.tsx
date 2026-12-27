@@ -24,8 +24,8 @@ describe('App UI + webkitdirectory selector integration', () => {
     props: Parameters<typeof App>[0] = {},
   ): { container: HTMLDivElement; root: Root } {
     const container = document.createElement('div');
-    container.style.width = '800px';
-    container.style.height = '600px';
+    container.style.width = '1280px';
+    container.style.height = '800px';
     document.body.style.margin = '0';
     document.body.appendChild(container);
     const root = createRoot(container);
@@ -56,7 +56,18 @@ describe('App UI + webkitdirectory selector integration', () => {
     input.dispatchEvent(new Event('change', { bubbles: true }));
   }
 
-  it('triggers webkitdirectory input, loads world, switches dimensions, updates hover strip, and handles errors', async () => {
+  function findButtonByLabel(root: ParentNode, label: string): HTMLButtonElement {
+    const buttons = Array.from(root.querySelectorAll('button'));
+    const match = buttons.find(
+      (btn) => btn.getAttribute('aria-label') === label || btn.textContent?.trim() === label,
+    );
+    if (!match) {
+      throw new Error(`Button not found: ${label}`);
+    }
+    return match;
+  }
+
+  it('triggers webkitdirectory input, loads world, tests HUD modes/filter/nether/zoom, and handles errors', async () => {
     const [levelBuf, rNeg2Buf, rNeg1Buf] = await Promise.all([
       fetchFixtureBytes(FIXTURE_LEVEL_URL),
       fetchFixtureBytes(FIXTURE_REGION_NEG2_NEG2_URL),
@@ -80,10 +91,7 @@ describe('App UI + webkitdirectory selector integration', () => {
       inputClicked += 1;
     });
 
-    const openEmptyBtn = Array.from(container.querySelectorAll('button')).find(
-      (btn) => btn.textContent === 'Open World Folder',
-    )!;
-    openEmptyBtn.click();
+    findButtonByLabel(container, 'Open World Folder').click();
     expect(inputClicked).toBe(1);
 
     dispatchSelectedFiles(input, [
@@ -97,12 +105,36 @@ describe('App UI + webkitdirectory selector integration', () => {
       () => container.querySelector('[data-testid="world-meta"]') !== null && controller !== null,
     );
 
-    expect(container.querySelector('[data-testid="world-meta"]')?.textContent).toContain('Build');
-    expect(container.querySelector('[data-testid="world-meta"]')?.textContent).toContain('26.4.1');
+    const metaText = container.querySelector('[data-testid="world-meta"]')?.textContent ?? '';
+    expect(metaText).toContain('Build');
+    expect(metaText).toContain('26.4.1');
 
-    const tabs = Array.from(container.querySelectorAll('nav[aria-label="Dimensions"] button'));
+    const tabs = Array.from(container.querySelectorAll('nav[aria-label="Dimensions"] > div > button'));
     expect(tabs.map((t) => t.textContent)).toEqual(['Overworld2', 'The Nether1']);
     expect(tabs[0]?.getAttribute('aria-pressed')).toBe('true');
+
+    expect(findButtonByLabel(container, 'Square').getAttribute('aria-pressed')).toBe('true');
+    const paintGroup = container.querySelector('[aria-label="Mask paint mode"]')!;
+    expect(paintGroup).not.toBeNull();
+    expect(findButtonByLabel(paintGroup, 'Prune').getAttribute('aria-pressed')).toBe('true');
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'x' }));
+    await waitFor(() => findButtonByLabel(paintGroup, 'Keep').getAttribute('aria-pressed') === 'true');
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'x' }));
+    await waitFor(() => findButtonByLabel(paintGroup, 'Prune').getAttribute('aria-pressed') === 'true');
+
+    findButtonByLabel(container, 'Brush').click();
+    await waitFor(() => container.querySelector('input[aria-label="Brush radius"]') !== null);
+
+    findButtonByLabel(container, 'Zoom in').click();
+    await waitFor(() =>
+      Boolean(container.querySelector('[aria-label="Map zoom"]')?.textContent?.includes('63%')),
+    );
+    const resetBtn = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[aria-label="Map zoom"] button'),
+    )[1]!;
+    resetBtn.click();
+    await waitFor(() => resetBtn.textContent === '100%');
 
     const activeController: MapController = controller!;
     activeController.setCamera({ centerX: -768, centerZ: -768, pxPerBlock: 1 });
@@ -123,6 +155,8 @@ describe('App UI + webkitdirectory selector integration', () => {
     const wx = -2 * REGION_BLOCKS + localCx * CHUNK_WIDTH + CHUNK_WIDTH / 2;
     const wz = -2 * REGION_BLOCKS + localCz * CHUNK_WIDTH + CHUNK_WIDTH / 2;
     const canvas = container.querySelector('canvas')!;
+    const footer = container.querySelector('footer[data-testid="hover-strip"]')!;
+    const idleFooterHeight = footer.getBoundingClientRect().height;
     const rect = canvas.getBoundingClientRect();
     const screen = worldToScreen(activeController.getCamera(), wx, wz, rect.width, rect.height);
 
@@ -138,72 +172,125 @@ describe('App UI + webkitdirectory selector integration', () => {
         'r.-2.-2.mca',
       ),
     );
+    expect(footer.getBoundingClientRect().height).toBe(idleFooterHeight);
     const stripText = container.querySelector('[data-testid="hover-strip"]')?.textContent ?? '';
-    expect(stripText).toContain('Full');
+    expect(stripText).toContain('Complete');
     expect(stripText).toContain('DV');
+    expect(stripText).toContain('X: Toggle Prune/Keep');
 
-    const findBtn = (label: string): HTMLButtonElement =>
-      Array.from(container.querySelectorAll('button')).find((b) => b.textContent === label)!;
+    canvas.dispatchEvent(new PointerEvent('pointerleave'));
+    await waitFor(() => !footer.textContent?.includes('Complete'));
+    expect(footer.getBoundingClientRect().height).toBe(idleFooterHeight);
 
-    findBtn('Filter').click();
-    await waitFor(() => container.querySelector('section[aria-label="Chunk filter"]') !== null);
+    findButtonByLabel(container, 'Filter').click();
+    await waitFor(() => document.querySelector('section[aria-label="Chunk filter"]') !== null);
+    expect(container.querySelector('[aria-label="Mask paint mode"]')).toBeNull();
+    expect(findButtonByLabel(container, 'Brush').getAttribute('aria-pressed')).toBe('false');
 
-    const filterSection = container.querySelector('section[aria-label="Chunk filter"]')!;
-    const checkboxes = Array.from(filterSection.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'));
+    const filterSection = document.querySelector('section[aria-label="Chunk filter"]')!;
+    expect(filterSection.querySelector('p')).toBeNull();
+    const checkboxes = Array.from(
+      filterSection.querySelectorAll<HTMLButtonElement>('button[role="checkbox"]'),
+    );
+    expect(checkboxes.length).toBe(5);
     checkboxes[0]!.click();
     checkboxes[1]!.click();
-    await waitFor(() => checkboxes[1]!.checked);
+    await waitFor(() => checkboxes[1]!.getAttribute('aria-checked') === 'true');
 
     const dvInput = filterSection.querySelector<HTMLInputElement>('input[aria-label="DataVersion value"]')!;
     dvInput.focus();
     dvInput.dispatchEvent(new KeyboardEvent('keydown', { key: '2', bubbles: true }));
     expect(tabs[0]?.getAttribute('aria-pressed')).toBe('true');
 
-    findBtn('Apply').click();
+    findButtonByLabel(filterSection, 'Prune').click();
     await waitFor(
-      () => container.querySelector('[data-testid="selection-count"]')?.textContent === '7 selected',
+      () => container.querySelector('[data-testid="selection-count"]')?.textContent === '7 to prune',
     );
 
-    findBtn('Invert').click();
+    findButtonByLabel(filterSection, 'Keep').click();
     await waitFor(
-      () =>
-        container.querySelector('[data-testid="selection-count"]')?.textContent === '337 selected',
+      () => container.querySelector('[data-testid="selection-count"]')?.textContent === '0 to prune',
     );
 
-    findBtn('Undo').click();
+    findButtonByLabel(filterSection, 'Prune').click();
     await waitFor(
-      () => container.querySelector('[data-testid="selection-count"]')?.textContent === '7 selected',
+      () => container.querySelector('[data-testid="selection-count"]')?.textContent === '7 to prune',
     );
 
-    findBtn('Redo').click();
+    findButtonByLabel(filterSection, 'Reset').click();
+    await waitFor(() => checkboxes.every((cb) => cb.getAttribute('aria-checked') === 'false'));
+
+    findButtonByLabel(filterSection, 'Close filter').click();
+    await waitFor(() => document.querySelector('section[aria-label="Chunk filter"]') === null);
+    expect(findButtonByLabel(container, 'Brush').getAttribute('aria-pressed')).toBe('true');
+    expect(container.querySelector('[aria-label="Mask paint mode"]')).not.toBeNull();
+
+    findButtonByLabel(container, 'Invert').click();
     await waitFor(
-      () =>
-        container.querySelector('[data-testid="selection-count"]')?.textContent === '337 selected',
+      () => container.querySelector('[data-testid="selection-count"]')?.textContent === '337 to prune',
     );
 
-    findBtn('Clear').click();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true }));
     await waitFor(
-      () => container.querySelector('[data-testid="selection-count"]')?.textContent === '0 selected',
+      () => container.querySelector('[data-testid="selection-count"]')?.textContent === '7 to prune',
     );
 
-    expect(container.querySelector('[aria-label="Nether slice"]')).toBeNull();
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, shiftKey: true }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(container.querySelector('[data-testid="selection-count"]')?.textContent).toBe('7 to prune');
 
-    (tabs[1] as HTMLButtonElement).click();
-    await waitFor(() => tabs[1]?.getAttribute('aria-pressed') === 'true');
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'y', ctrlKey: true }));
+    await waitFor(
+      () => container.querySelector('[data-testid="selection-count"]')?.textContent === '337 to prune',
+    );
+
+    findButtonByLabel(container, 'Undo').click();
+    await waitFor(
+      () => container.querySelector('[data-testid="selection-count"]')?.textContent === '7 to prune',
+    );
+
+    findButtonByLabel(container, 'Redo').click();
+    await waitFor(
+      () => container.querySelector('[data-testid="selection-count"]')?.textContent === '337 to prune',
+    );
+
+    findButtonByLabel(container, 'Clear').click();
+    await waitFor(
+      () => container.querySelector('[data-testid="selection-count"]')?.textContent === '0 to prune',
+    );
 
     const netherSliceGroup = container.querySelector('[aria-label="Nether slice"]');
     expect(netherSliceGroup).not.toBeNull();
     const sliceButtons = Array.from(netherSliceGroup!.querySelectorAll('button'));
     expect(sliceButtons.map((b) => b.textContent)).toEqual(['Auto', 'Roof', 'Y ≤ 64']);
-    expect(sliceButtons[0]?.getAttribute('aria-pressed')).toBe('true');
+    expect(sliceButtons[0]?.getAttribute('aria-pressed')).toBe('false');
 
     sliceButtons[2]!.click();
-    await waitFor(() => sliceButtons[2]?.getAttribute('aria-pressed') === 'true');
+    await waitFor(
+      () =>
+        tabs[1]?.getAttribute('aria-pressed') === 'true' &&
+        sliceButtons[2]?.getAttribute('aria-pressed') === 'true',
+    );
     await activeController.waitUntilIdle();
 
     sliceButtons[1]!.click();
     await waitFor(() => sliceButtons[1]?.getAttribute('aria-pressed') === 'true');
     await activeController.waitUntilIdle();
+
+    findButtonByLabel(container, 'Keyboard shortcuts').click();
+    await waitFor(
+      () => document.querySelector('[aria-label="Keyboard and pointer shortcuts"]') !== null,
+    );
+    const shortcutsText =
+      document.querySelector('[aria-label="Keyboard and pointer shortcuts"]')?.textContent ?? '';
+    expect(shortcutsText).toContain('Ctrl+Y');
+    expect(shortcutsText).not.toContain('Ctrl+Shift+Z');
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    await waitFor(
+      () => document.querySelector('[aria-label="Keyboard and pointer shortcuts"]') === null,
+    );
 
     dispatchSelectedFiles(input, []);
     expect(container.querySelector('[role="alert"]')).toBeNull();

@@ -1,22 +1,28 @@
 import { type ChangeEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { Button } from '@/components/ui/button';
+import { TooltipProvider } from '@/components/ui/tooltip';
 import {
   type FilterCriteria,
   applyFilterToDimension,
   createDefaultFilterCriteria,
+  createEmptyFilterCriteria,
 } from './edit/filter';
 import {
   type MaskCombineMode,
   type SelectMode,
   SelectionStore,
 } from './edit/selectionStore';
+import { DEFAULT_PX_PER_BLOCK } from './map/camera';
 import { type HoverChunkInfo, MapController, type MapTool } from './map/controller';
-import { FilterPanel } from './ui/FilterPanel';
+import { DimensionsCard } from './ui/DimensionsCard';
 import { HoverStrip } from './ui/HoverStrip';
+import { Icon } from './ui/Icon';
 import { type ScanProgress, ToolBar } from './ui/ToolBar';
-import { TopBar } from './ui/TopBar';
+import { type DimensionPruneCount, TopBar } from './ui/TopBar';
+import { ZoomControls } from './ui/ZoomControls';
 import { formatDimensionLabel } from './ui/format';
 import { WorkerPool } from './workers/pool';
-import type { NetherViewMode } from './workers/protocol';
+import { NETHER_DIMENSION_ID, type NetherViewMode } from './workers/protocol';
 import {
   type ExportProgress,
   type ExportSummary,
@@ -27,10 +33,14 @@ import {
 import { FileListWorldSource, type RelativeFileLike } from './world/fileListSource';
 import type { DimensionListing, LevelInfo, WorldSource } from './world/types';
 
+const ZOOM_STEP_FACTOR = 1.25;
+const PERCENT_SCALE = 100;
+
 interface LoadedWorld {
   readonly source: WorldSource;
   readonly levelInfo: LevelInfo;
   readonly dimensions: readonly DimensionListing[];
+  readonly totalBytes: number;
 }
 
 export interface AppProps {
@@ -55,12 +65,13 @@ export function App({ onControllerReady }: AppProps) {
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [hover, setHover] = useState<HoverChunkInfo | null>(null);
-  const [tool, setTool] = useState<MapTool>('pan');
+  const [tool, setTool] = useState<MapTool>('square');
   const [selectMode, setSelectMode] = useState<SelectMode>('add');
   const [brushRadius, setBrushRadius] = useState(1);
   const [filterOpen, setFilterOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [filterCriteria, setFilterCriteria] = useState<FilterCriteria>(createDefaultFilterCriteria);
-  const [filterMode, setFilterMode] = useState<MaskCombineMode>('replace');
+  const [zoomPercent, setZoomPercent] = useState(Math.round(DEFAULT_PX_PER_BLOCK * PERCENT_SCALE));
   const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
   const [exportProgress, setExportProgress] = useState<ExportProgress | null>(null);
   const [exportSummary, setExportSummary] = useState<ExportSummary | null>(null);
@@ -102,6 +113,10 @@ export function App({ onControllerReady }: AppProps) {
         }
       },
       onHoverChunkChange: setHover,
+      onCameraChange: (camera) => {
+        const nextPercent = Math.round(camera.pxPerBlock * PERCENT_SCALE);
+        setZoomPercent((prev) => (prev === nextPercent ? prev : nextPercent));
+      },
     });
     controllerRef.current = controller;
     onControllerReady?.(controller);
@@ -118,11 +133,11 @@ export function App({ onControllerReady }: AppProps) {
     if (!controller) {
       return;
     }
-    controller.setTool(tool);
+    controller.setTool(filterOpen ? 'pan' : tool);
     controller.setSelectMode(selectMode);
     controller.setBrushRadius(brushRadius);
     controller.setNetherView(netherView);
-  }, [world, tool, selectMode, brushRadius, netherView]);
+  }, [world, tool, filterOpen, selectMode, brushRadius, netherView]);
 
   useEffect(() => {
     const controller = controllerRef.current;
@@ -140,6 +155,20 @@ export function App({ onControllerReady }: AppProps) {
     document.title = `Chrunkate — ${world.levelInfo.levelName} (${formatDimensionLabel(dim.id)})`;
     controller.setDimension(dim, spawn);
   }, [world, activeDimId]);
+
+  const handleSelectTool = useCallback((nextTool: MapTool) => {
+    setFilterOpen(false);
+    setTool(nextTool);
+  }, []);
+
+  const handleSelectNetherView = useCallback((view: NetherViewMode) => {
+    setNetherView(view);
+    setActiveDimId(NETHER_DIMENSION_ID);
+  }, []);
+
+  const handleToggleSelectMode = useCallback(() => {
+    setSelectMode((current) => (current === 'add' ? 'remove' : 'add'));
+  }, []);
 
   const handleInvert = useCallback(async () => {
     const controller = controllerRef.current;
@@ -179,25 +208,28 @@ export function App({ onControllerReady }: AppProps) {
     }
   }, []);
 
-  const handleApplyFilter = useCallback(async () => {
-    const controller = controllerRef.current;
-    if (!controller || !activeDimId || scanningRef.current || exportingRef.current) {
-      return;
-    }
-    scanningRef.current = true;
-    try {
-      const metas = await controller.ensureDimensionMeta((scanned, total) => {
-        setScanProgress({ scanned, total });
-      });
-      applyFilterToDimension(selectionRef.current, activeDimId, metas, filterCriteria, filterMode);
-      setError(null);
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      scanningRef.current = false;
-      setScanProgress(null);
-    }
-  }, [activeDimId, filterCriteria, filterMode]);
+  const handleApplyFilter = useCallback(
+    async (mode: Extract<MaskCombineMode, 'add' | 'subtract'>) => {
+      const controller = controllerRef.current;
+      if (!controller || !activeDimId || scanningRef.current || exportingRef.current) {
+        return;
+      }
+      scanningRef.current = true;
+      try {
+        const metas = await controller.ensureDimensionMeta((scanned, total) => {
+          setScanProgress({ scanned, total });
+        });
+        applyFilterToDimension(selectionRef.current, activeDimId, metas, filterCriteria, mode);
+        setError(null);
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        scanningRef.current = false;
+        setScanProgress(null);
+      }
+    },
+    [activeDimId, filterCriteria],
+  );
 
   const handleExport = useCallback(async () => {
     const pool = poolRef.current;
@@ -244,12 +276,15 @@ export function App({ onControllerReady }: AppProps) {
       }
       handlePlainShortcut(event, world.dimensions, activeDimId, {
         onSelectDim: setActiveDimId,
-        onTool: setTool,
+        onTool: handleSelectTool,
+        onToggleSelectMode: handleToggleSelectMode,
         onInvert: () => void handleInvert(),
         onToggleFilter: () => setFilterOpen((open) => !open),
+        onToggleShortcuts: () => setShortcutsOpen((open) => !open),
         onEscape: () => {
           controllerRef.current?.cancelActiveDrag();
           setFilterOpen(false);
+          setShortcutsOpen(false);
         },
       });
     };
@@ -268,7 +303,15 @@ export function App({ onControllerReady }: AppProps) {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [world, activeDimId, handleInvert, handleUndo, handleRedo]);
+  }, [
+    world,
+    activeDimId,
+    handleSelectTool,
+    handleToggleSelectMode,
+    handleInvert,
+    handleUndo,
+    handleRedo,
+  ]);
 
   const loadFiles = useCallback(async (files: readonly RelativeFileLike[]) => {
     const pool = poolRef.current;
@@ -287,17 +330,19 @@ export function App({ onControllerReady }: AppProps) {
         throw new Error('No region files (.mca) found under dimensions/');
       }
       const levelInfo = await pool.parseLevel(levelBytes);
+      const totalBytes = source.listExportFiles().reduce((sum, entry) => sum + entry.file.size, 0);
       const initialDim = findInitialDimensionId(dimensions, levelInfo);
       selectionRef.current.reset();
       setError(null);
       setHover(null);
       setFilterOpen(false);
+      setShortcutsOpen(false);
       setScanProgress(null);
       setExportProgress(null);
       setExportSummary(null);
       setNetherView('auto');
       setActiveDimId(initialDim);
-      setWorld({ source, levelInfo, dimensions });
+      setWorld({ source, levelInfo, dimensions, totalBytes });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       setError(message);
@@ -327,101 +372,115 @@ export function App({ onControllerReady }: AppProps) {
 
   const selectedCount = activeDimId ? selectionRef.current.selectedCount(activeDimId) : 0;
   const totalSelectedCount = selectionRef.current.totalSelectedCount();
+  const dimensionCounts: readonly DimensionPruneCount[] = world
+    ? world.dimensions.map((dim) => ({
+        id: dim.id,
+        label: formatDimensionLabel(dim.id),
+        count: selectionRef.current.selectedCount(dim.id),
+      }))
+    : [];
   const canExport = supportsOpfsExport();
   const busy = scanProgress !== null || exportProgress !== null;
 
   return (
-    <div className="app-shell">
-      <input
-        ref={fileInputRef}
-        type="file"
-        multiple
-        webkitdirectory=""
-        className="sr-only"
-        aria-label="Select Minecraft world folder"
-        onChange={handleInputChange}
-      />
+    <TooltipProvider>
+      <div className="flex h-full flex-col bg-canvas-backdrop text-fg">
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          webkitdirectory=""
+          className="sr-only"
+          aria-label="Select Minecraft world folder"
+          onChange={handleInputChange}
+        />
 
-      <TopBar
-        opening={opening}
-        levelInfo={world?.levelInfo ?? null}
-        dimensions={world?.dimensions ?? []}
-        activeDimensionId={activeDimId}
-        netherView={netherView}
-        totalSelectedCount={totalSelectedCount}
-        canExport={canExport}
-        exportBusy={busy}
-        exportProgress={exportProgress}
-        exportSummary={exportSummary}
-        error={error}
-        onOpenWorld={handleOpenWorld}
-        onSelectDimension={setActiveDimId}
-        onNetherViewChange={setNetherView}
-        onExport={() => void handleExport()}
-        onDismissExportSummary={() => setExportSummary(null)}
-        onDismissError={() => setError(null)}
-      />
+        <TopBar
+          opening={opening}
+          levelInfo={world?.levelInfo ?? null}
+          worldSizeBytes={world?.totalBytes ?? 0}
+          totalSelectedCount={totalSelectedCount}
+          dimensionCounts={dimensionCounts}
+          scanProgress={scanProgress}
+          canExport={canExport}
+          exportBusy={busy}
+          exportProgress={exportProgress}
+          exportSummary={exportSummary}
+          error={error}
+          shortcutsOpen={shortcutsOpen}
+          onShortcutsOpenChange={setShortcutsOpen}
+          onOpenWorld={handleOpenWorld}
+          onExport={() => void handleExport()}
+          onDismissExportSummary={() => setExportSummary(null)}
+          onDismissError={() => setError(null)}
+        />
 
-      {world && (
-        <div className="tool-overlay">
-          <ToolBar
-            tool={tool}
-            selectMode={selectMode}
-            brushRadius={brushRadius}
-            selectedCount={selectedCount}
-            canUndo={selectionRef.current.canUndo()}
-            canRedo={selectionRef.current.canRedo()}
-            filterOpen={filterOpen}
-            scanProgress={scanProgress}
-            onToolChange={setTool}
-            onSelectModeChange={setSelectMode}
-            onBrushRadiusChange={setBrushRadius}
-            onInvert={() => void handleInvert()}
-            onClear={handleClear}
-            onUndo={handleUndo}
-            onRedo={handleRedo}
-            onToggleFilter={() => setFilterOpen((open) => !open)}
-          />
+        <main className="relative flex-1 overflow-hidden bg-canvas-backdrop">
+          <canvas ref={canvasRef} className="map-canvas" />
 
-          {filterOpen && (
-            <FilterPanel
-              criteria={filterCriteria}
-              mode={filterMode}
-              busy={scanProgress !== null}
-              onCriteriaChange={setFilterCriteria}
-              onModeChange={setFilterMode}
-              onApply={() => void handleApplyFilter()}
-              onClose={() => setFilterOpen(false)}
-            />
+          {world && (
+            <>
+              <ToolBar
+                tool={tool}
+                selectMode={selectMode}
+                brushRadius={brushRadius}
+                selectedCount={selectedCount}
+                canUndo={selectionRef.current.canUndo()}
+                canRedo={selectionRef.current.canRedo()}
+                filterOpen={filterOpen}
+                filterCriteria={filterCriteria}
+                scanProgress={scanProgress}
+                onToolChange={handleSelectTool}
+                onSelectModeChange={setSelectMode}
+                onBrushRadiusChange={setBrushRadius}
+                onInvert={() => void handleInvert()}
+                onClear={handleClear}
+                onUndo={handleUndo}
+                onRedo={handleRedo}
+                onFilterOpenChange={setFilterOpen}
+                onFilterCriteriaChange={setFilterCriteria}
+                onFilterReset={() => setFilterCriteria(createEmptyFilterCriteria())}
+                onFilterApply={(mode) => void handleApplyFilter(mode)}
+              />
+
+              <DimensionsCard
+                dimensions={world.dimensions}
+                activeDimensionId={activeDimId}
+                netherView={netherView}
+                disabled={busy}
+                onSelectDimension={setActiveDimId}
+                onSelectNetherView={handleSelectNetherView}
+              />
+
+              <ZoomControls
+                zoomPercent={zoomPercent}
+                onZoomOut={() => controllerRef.current?.zoomBy(1 / ZOOM_STEP_FACTOR)}
+                onZoomIn={() => controllerRef.current?.zoomBy(ZOOM_STEP_FACTOR)}
+                onResetZoom={() => controllerRef.current?.resetZoom()}
+              />
+            </>
           )}
-        </div>
-      )}
 
-      <main className="viewport">
-        <canvas ref={canvasRef} className="map-canvas" />
-
-        {!world && (
-          <div className="empty-overlay">
-            <div className="empty-card">
-              <h1 className="empty-title">Chrunkate</h1>
-              <p className="empty-desc">
-                Select a Minecraft Java Edition 26.x+ world folder to inspect regions and chunks.
-              </p>
-              <button
-                type="button"
-                className="btn btn-primary btn-large"
-                disabled={opening}
-                onClick={handleOpenWorld}
-              >
-                {opening ? 'Opening…' : 'Open World Folder'}
-              </button>
+          {!world && (
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-6">
+              <div className="pointer-events-auto flex max-w-sm flex-col items-center gap-4 rounded-xl border border-border-outer bg-surface-hud/95 p-8 text-center shadow-hud backdrop-blur-sm">
+                <h1 className="m-0 text-title-md text-fg">Chrunkate</h1>
+                <p className="m-0 text-body-sm text-fg-muted text-pretty">
+                  Select a Minecraft Java Edition 26.x+ world folder to inspect regions and prune
+                  unused chunks.
+                </p>
+                <Button variant="primary" disabled={opening} onClick={handleOpenWorld}>
+                  <Icon name="folder_open" />
+                  <span>{opening ? 'Opening…' : 'Open World Folder'}</span>
+                </Button>
+              </div>
             </div>
-          </div>
-        )}
-      </main>
+          )}
+        </main>
 
-      {world && <HoverStrip blockCoordsRef={blockCoordsRef} hover={hover} />}
-    </div>
+        {world && <HoverStrip blockCoordsRef={blockCoordsRef} hover={hover} />}
+      </div>
+    </TooltipProvider>
   );
 }
 
@@ -447,13 +506,9 @@ function handleModifierShortcut(
   onRedo: () => void,
 ): void {
   const key = event.key.toLowerCase();
-  if (key === 'z') {
+  if (key === 'z' && !event.shiftKey) {
     event.preventDefault();
-    if (event.shiftKey) {
-      onRedo();
-    } else {
-      onUndo();
-    }
+    onUndo();
     return;
   }
   if (key === 'y') {
@@ -465,8 +520,10 @@ function handleModifierShortcut(
 interface PlainShortcutHandlers {
   readonly onSelectDim: (id: string) => void;
   readonly onTool: (tool: MapTool) => void;
+  readonly onToggleSelectMode: () => void;
   readonly onInvert: () => void;
   readonly onToggleFilter: () => void;
+  readonly onToggleShortcuts: () => void;
   readonly onEscape: () => void;
 }
 
@@ -476,6 +533,10 @@ function handlePlainShortcut(
   activeDimId: string | null,
   handlers: PlainShortcutHandlers,
 ): void {
+  if (event.key === '?') {
+    handlers.onToggleShortcuts();
+    return;
+  }
   const idx = Number.parseInt(event.key, 10) - 1;
   const target = dimensions[idx];
   if (target && target.id !== activeDimId) {
@@ -494,6 +555,9 @@ function handlePlainShortcut(
       return;
     case 'b':
       handlers.onTool('brush');
+      return;
+    case 'x':
+      handlers.onToggleSelectMode();
       return;
     case 'i':
       handlers.onInvert();
