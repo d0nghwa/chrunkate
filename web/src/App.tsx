@@ -1,5 +1,4 @@
 import { type ChangeEvent, useCallback, useEffect, useRef, useState } from 'react';
-import { Button } from '@/components/ui/button';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import {
   type FilterCriteria,
@@ -16,7 +15,7 @@ import { DEFAULT_PX_PER_BLOCK } from './map/camera';
 import { type HoverChunkInfo, MapController, type MapTool } from './map/controller';
 import { DimensionsCard } from './ui/DimensionsCard';
 import { HoverStrip } from './ui/HoverStrip';
-import { Icon } from './ui/Icon';
+import { LandingScreen } from './ui/LandingScreen';
 import { type ScanProgress, ToolBar } from './ui/ToolBar';
 import { type DimensionPruneCount, TopBar } from './ui/TopBar';
 import { ZoomControls } from './ui/ZoomControls';
@@ -461,21 +460,7 @@ export function App({ onControllerReady }: AppProps) {
             </>
           )}
 
-          {!world && (
-            <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-6">
-              <div className="pointer-events-auto flex max-w-sm flex-col items-center gap-4 rounded-xl border border-border-outer bg-surface-hud/95 p-8 text-center shadow-hud backdrop-blur-sm">
-                <h1 className="m-0 text-title-md text-fg">Chrunkate</h1>
-                <p className="m-0 text-body-sm text-fg-muted text-pretty">
-                  Select a Minecraft Java Edition 26.x+ world folder to inspect regions and prune
-                  unused chunks.
-                </p>
-                <Button variant="primary" disabled={opening} onClick={handleOpenWorld}>
-                  <Icon name="folder_open" />
-                  <span>{opening ? 'Opening…' : 'Open World Folder'}</span>
-                </Button>
-              </div>
-            </div>
-          )}
+          {!world && <LandingScreen opening={opening} onOpenWorld={handleOpenWorld} />}
         </main>
 
         {world && <HoverStrip blockCoordsRef={blockCoordsRef} hover={hover} />}

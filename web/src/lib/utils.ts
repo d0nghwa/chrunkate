@@ -2,6 +2,7 @@ import { type ClassValue, clsx } from 'clsx';
 import { extendTailwindMerge } from 'tailwind-merge';
 
 const CUSTOM_FONT_SIZES = [
+  'headline-lg',
   'title-md',
   'body-md',
   'body-sm',

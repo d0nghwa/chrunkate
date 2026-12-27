@@ -54,10 +54,10 @@ export function ShortcutsPopover({ open, onOpenChange }: ShortcutsPopoverProps) 
         <TooltipTrigger asChild>
           <PopoverTrigger asChild>
             <Button
-              variant="icon"
+              variant="iconGhost"
               size="icon"
               aria-label="Keyboard shortcuts"
-              className={open ? 'bg-surface-hover' : ''}
+              className={open ? 'bg-surface-raised text-fg' : ''}
             >
               <Icon name="keyboard" />
             </Button>

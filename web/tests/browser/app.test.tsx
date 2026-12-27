@@ -91,6 +91,27 @@ describe('App UI + webkitdirectory selector integration', () => {
       inputClicked += 1;
     });
 
+    const header = container.querySelector('header')!;
+    expect(header.textContent).not.toContain('Open World');
+    const githubLink = header.querySelector<HTMLAnchorElement>(
+      'a[href="https://github.com/d0nghwa/chrunkate"]',
+    );
+    expect(githubLink).not.toBeNull();
+    expect(githubLink?.getAttribute('target')).toBe('_blank');
+    expect(githubLink?.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(githubLink?.className).toContain('bg-transparent');
+
+    const faqItems = Array.from(
+      container.querySelectorAll<HTMLDetailsElement>(
+        'section[aria-label="Frequently asked questions"] details',
+      ),
+    );
+    expect(faqItems.map((item) => item.open)).toEqual([false, false, false, false]);
+    expect(faqItems[2]?.textContent).toContain('1.21.10');
+    expect(faqItems[2]?.textContent).toContain('26.4');
+    expect(faqItems[2]?.textContent).toContain('Bedrock Edition is not supported');
+    expect(faqItems[2]?.textContent?.toLowerCase()).toContain('experimental');
+
     findButtonByLabel(container, 'Open World Folder').click();
     expect(inputClicked).toBe(1);
 
@@ -108,6 +129,9 @@ describe('App UI + webkitdirectory selector integration', () => {
     const metaText = container.querySelector('[data-testid="world-meta"]')?.textContent ?? '';
     expect(metaText).toContain('Build');
     expect(metaText).toContain('26.4.1');
+    const shortcutsBtn = findButtonByLabel(header, 'Keyboard shortcuts');
+    expect(shortcutsBtn.className).toContain('bg-transparent');
+    expect(header.querySelector('a[href="https://github.com/d0nghwa/chrunkate"]')).not.toBeNull();
 
     const tabs = Array.from(container.querySelectorAll('nav[aria-label="Dimensions"] > div > button'));
     expect(tabs.map((t) => t.textContent)).toEqual(['Overworld2', 'The Nether1']);

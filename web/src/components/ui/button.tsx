@@ -6,7 +6,7 @@ import { cn } from '@/lib/utils';
 export const buttonVariants = cva(
   [
     'inline-flex shrink-0 items-center justify-center border-0 select-none whitespace-nowrap cursor-pointer',
-    'rounded-md font-sans transition-colors motion-safe:duration-[var(--duration-state-change)] motion-safe:ease-[var(--ease-state-change)]',
+    'rounded-md font-sans transition-[color,background-color,opacity] motion-safe:duration-[var(--duration-state-change)] motion-safe:ease-[var(--ease-state-change)]',
     'disabled:pointer-events-none disabled:opacity-40 aria-disabled:pointer-events-none aria-disabled:opacity-40',
     'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary',
   ].join(' '),
