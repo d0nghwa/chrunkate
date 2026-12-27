@@ -14,19 +14,27 @@
     "test:browser": "vitest run --project browser"
   },
   "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.4.0",
     "@vitest/browser-playwright": "^5.1.2",
     "playwright": "^1.66.1",
+    "tailwindcss": "^4.3.5",
     "typescript": "^7.1.2",
     "vite": "^8.4.6",
     "vitest": "^5.1.2"
   },
   "dependencies": {
+    "@fontsource-variable/open-sans": "^6.0.1",
+    "@fontsource-variable/red-hat-mono": "^6.0.0",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
     "fflate": "^0.8.4",
+    "radix-ui": "^1.10.1",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "tailwind-merge": "^3.7.3"
   }
 }

@@ -12,6 +12,11 @@ import {
 } from '../edit/shapes';
 import { RegionLoader } from '../workers/loader';
 import type { WorkerPool } from '../workers/pool';
+import {
+  NETHER_DIMENSION_ID,
+  type NetherViewMode,
+  resolveRenderMode,
+} from '../workers/protocol';
 import type { RegionRequest } from '../workers/scheduler';
 import { type ChunkMetaView, chunkSlot } from '../world/chunkMeta';
 import {
@@ -125,6 +130,7 @@ export class MapController {
   private readonly idleResolvers: (() => void)[] = [];
 
   private dimension: DimensionListing | null = null;
+  private netherView: NetherViewMode = 'auto';
   private spawn: SpawnMarker | null = null;
   private camera: CameraState = { centerX: 0, centerZ: 0, pxPerBlock: DEFAULT_PX_PER_BLOCK };
   private viewportWidth = 0;
@@ -206,13 +212,26 @@ export class MapController {
     this.dimension = dimension;
     this.spawn = spawn;
     this.clearHover();
-    this.loader.setDimension(dimension.id);
+    this.loader.setDimension(dimension.id, resolveRenderMode(dimension.id, this.netherView));
     if (!this.caches.has(dimension.id)) {
       this.caches.set(dimension.id, new TileCache(this.maxFullTiles));
     }
     this.camera = initialCamera ?? this.initialCamera(dimension, spawn);
     this.scheduleViewport();
     this.requestRender();
+  }
+
+  setNetherView(view: NetherViewMode): void {
+    if (this.netherView === view) {
+      return;
+    }
+    this.netherView = view;
+    this.caches.get(NETHER_DIMENSION_ID)?.clearBitmaps();
+    if (this.dimension?.id === NETHER_DIMENSION_ID) {
+      this.loader.setRenderMode(resolveRenderMode(this.dimension.id, view));
+      this.scheduleViewport();
+      this.requestRender();
+    }
   }
 
   setTool(tool: MapTool): void {

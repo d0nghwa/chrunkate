@@ -1,6 +1,6 @@
 use std::mem;
 
-use chrunkate_core::map::render_region as render_region_core;
+use chrunkate_core::map::{RenderMode, render_region as render_region_core};
 use chrunkate_core::parse::{
     ChunkMeta, CompactOutcome, LevelInfo, MASK_BYTES, REGION_CHUNKS,
     compact_region as compact_region_core, parse_level_dat as parse_level_dat_core,
@@ -122,14 +122,36 @@ pub fn parse_level_dat(bytes: &[u8]) -> Result<JsLevelInfo, JsError> {
     Ok(info.into())
 }
 
+const MODE_TOP_DOWN: &str = "top_down";
+const MODE_NETHER_AUTO: &str = "nether_auto";
+const MODE_MAX_Y_PREFIX: &str = "max_y:";
+
 #[wasm_bindgen(js_name = renderRegion)]
-pub fn render_region(bytes: &[u8]) -> Result<JsRegionTile, JsError> {
-    let tile = render_region_core(bytes).map_err(|err| JsError::new(&err.to_string()))?;
+pub fn render_region(bytes: &[u8], mode: &str) -> Result<JsRegionTile, JsError> {
+    let render_mode = parse_render_mode(mode)?;
+    let tile =
+        render_region_core(bytes, render_mode).map_err(|err| JsError::new(&err.to_string()))?;
     let meta_buffer = pack_chunk_meta(&tile.chunks);
     Ok(JsRegionTile {
         pixels: tile.pixels,
         meta_buffer,
     })
+}
+
+fn parse_render_mode(mode: &str) -> Result<RenderMode, JsError> {
+    if mode == MODE_TOP_DOWN {
+        return Ok(RenderMode::TopDown);
+    }
+    if mode == MODE_NETHER_AUTO {
+        return Ok(RenderMode::NetherAuto);
+    }
+    if let Some(raw_y) = mode.strip_prefix(MODE_MAX_Y_PREFIX) {
+        let max_y = raw_y
+            .parse::<i16>()
+            .map_err(|_| JsError::new(&format!("Invalid max_y render mode: {mode}")))?;
+        return Ok(RenderMode::MaxY(max_y));
+    }
+    Err(JsError::new(&format!("Unknown render mode: {mode}")))
 }
 
 #[wasm_bindgen]
@@ -239,7 +261,8 @@ mod tests {
     #[test]
     fn packs_real_region_chunk_meta_into_soa_buffer() {
         let mca = include_bytes!("../../core/tests/fixtures/region_r.-2.-2.mca");
-        let tile = render_region_core(mca).expect("fixture region should render");
+        let tile =
+            render_region_core(mca, RenderMode::TopDown).expect("fixture region should render");
         let packed = pack_chunk_meta(&tile.chunks);
         assert_eq!(packed.len(), META_BUFFER_BYTES);
 

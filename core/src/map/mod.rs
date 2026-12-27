@@ -16,7 +16,16 @@ pub const TILE_BYTES: usize = TILE_PIXELS * RGBA_BYTES;
 const SHADE_UPHILL_SCALE: u32 = 255;
 const SHADE_FLAT_SCALE: u32 = 220;
 const SHADE_DOWNHILL_SCALE: u32 = 180;
-const SHADE_DIVISOR: u32 = 255;
+pub(crate) const SHADE_LOWEST_SCALE: u32 = 135;
+pub(crate) const SHADE_DIVISOR: u32 = 255;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RenderMode {
+    #[default]
+    TopDown,
+    NetherAuto,
+    MaxY(i16),
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct RegionTile {
@@ -24,7 +33,7 @@ pub struct RegionTile {
     pub chunks: [ChunkMeta; REGION_CHUNKS],
 }
 
-pub fn render_region(mca_bytes: &[u8]) -> Result<RegionTile, CoreError> {
+pub fn render_region(mca_bytes: &[u8], mode: RenderMode) -> Result<RegionTile, CoreError> {
     let mut reader = McaReader::new(mca_bytes)?;
     let mut surface = surface::SurfaceBuffers::new();
     let mut chunks = [ChunkMeta::default(); REGION_CHUNKS];
@@ -40,10 +49,10 @@ pub fn render_region(mca_bytes: &[u8]) -> Result<RegionTile, CoreError> {
         let chunk = parse_chunk(nbt, &header)?;
         validate_slot(slot, chunk.x_pos, chunk.z_pos)?;
         *meta_slot = chunk.meta;
-        write_chunk_surface(&chunk, slot, &mut surface)?;
+        write_chunk_surface(&chunk, slot, mode, &mut surface)?;
     }
 
-    apply_height_shading(&mut surface.pixels, &surface.heights, &surface.is_water);
+    apply_height_shading(&mut surface.pixels, &surface.heights, &surface.skip_shading);
     Ok(RegionTile {
         pixels: surface.pixels,
         chunks,
@@ -59,13 +68,13 @@ fn validate_slot(slot: usize, x_pos: i32, z_pos: i32) -> Result<(), CoreError> {
     Ok(())
 }
 
-fn apply_height_shading(pixels: &mut [u8], heights: &[i16], is_water: &[bool]) {
+fn apply_height_shading(pixels: &mut [u8], heights: &[i16], skip_shading: &[bool]) {
     for z in 0..TILE_WIDTH {
         let row = z * TILE_WIDTH;
         for x in 0..TILE_WIDTH {
             let idx = row + x;
             let current = heights[idx];
-            if current == UNSET_HEIGHT || is_water[idx] {
+            if current == UNSET_HEIGHT || skip_shading[idx] {
                 continue;
             }
             let north = if z == 0 {

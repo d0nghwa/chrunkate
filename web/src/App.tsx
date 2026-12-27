@@ -16,6 +16,7 @@ import { type ScanProgress, ToolBar } from './ui/ToolBar';
 import { TopBar } from './ui/TopBar';
 import { formatDimensionLabel } from './ui/format';
 import { WorkerPool } from './workers/pool';
+import type { NetherViewMode } from './workers/protocol';
 import {
   type ExportProgress,
   type ExportSummary,
@@ -50,6 +51,7 @@ export function App({ onControllerReady }: AppProps) {
 
   const [world, setWorld] = useState<LoadedWorld | null>(null);
   const [activeDimId, setActiveDimId] = useState<string | null>(null);
+  const [netherView, setNetherView] = useState<NetherViewMode>('auto');
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [hover, setHover] = useState<HoverChunkInfo | null>(null);
@@ -119,7 +121,8 @@ export function App({ onControllerReady }: AppProps) {
     controller.setTool(tool);
     controller.setSelectMode(selectMode);
     controller.setBrushRadius(brushRadius);
-  }, [world, tool, selectMode, brushRadius]);
+    controller.setNetherView(netherView);
+  }, [world, tool, selectMode, brushRadius, netherView]);
 
   useEffect(() => {
     const controller = controllerRef.current;
@@ -292,6 +295,7 @@ export function App({ onControllerReady }: AppProps) {
       setScanProgress(null);
       setExportProgress(null);
       setExportSummary(null);
+      setNetherView('auto');
       setActiveDimId(initialDim);
       setWorld({ source, levelInfo, dimensions });
     } catch (err: unknown) {
@@ -343,6 +347,7 @@ export function App({ onControllerReady }: AppProps) {
         levelInfo={world?.levelInfo ?? null}
         dimensions={world?.dimensions ?? []}
         activeDimensionId={activeDimId}
+        netherView={netherView}
         totalSelectedCount={totalSelectedCount}
         canExport={canExport}
         exportBusy={busy}
@@ -351,6 +356,7 @@ export function App({ onControllerReady }: AppProps) {
         error={error}
         onOpenWorld={handleOpenWorld}
         onSelectDimension={setActiveDimId}
+        onNetherViewChange={setNetherView}
         onExport={() => void handleExport()}
         onDismissExportSummary={() => setExportSummary(null)}
         onDismissError={() => setError(null)}

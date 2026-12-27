@@ -6,7 +6,12 @@ import initWasm, {
 } from '../wasm/pkg/chrunkate_wasm';
 import wasmUrl from '../wasm/pkg/chrunkate_wasm_bg.wasm?url';
 import { LOD_TILE_SIZE, type LevelInfo, REGION_BLOCKS } from '../world/types';
-import type { CompactRegionOutcome, WorkerRequest, WorkerResponse } from './protocol';
+import type {
+  CompactRegionOutcome,
+  RegionRenderMode,
+  WorkerRequest,
+  WorkerResponse,
+} from './protocol';
 
 const workerScope = self as unknown as DedicatedWorkerGlobalScope;
 let wasmReady: Promise<void> | null = null;
@@ -30,7 +35,7 @@ async function handleRequest(request: WorkerRequest): Promise<void> {
         postLevelInfo(request.id, request.bytes);
         return;
       case 'renderRegion':
-        await postRenderedRegion(request.id, request.bytes, request.wantFull);
+        await postRenderedRegion(request.id, request.bytes, request.wantFull, request.mode);
         return;
       case 'scanRegionMeta':
         postScannedRegionMeta(request.id, request.bytes);
@@ -71,8 +76,9 @@ async function postRenderedRegion(
   id: number,
   bytes: ArrayBuffer,
   wantFull: boolean,
+  mode: RegionRenderMode,
 ): Promise<void> {
-  const tile = renderRegion(new Uint8Array(bytes));
+  const tile = renderRegion(new Uint8Array(bytes), mode);
   let pixels: Uint8Array;
   let metaBytes: Uint8Array;
   try {

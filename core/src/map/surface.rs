@@ -1,6 +1,9 @@
 use crate::error::CoreError;
-use crate::map::palette::{BlockKind, BlockVisual, classify_block, tint_water};
-use crate::map::{REGION_CHUNKS_SIDE, RGBA_BYTES, TILE_BYTES, TILE_PIXELS, TILE_WIDTH};
+use crate::map::palette::{BlockKind, BlockVisual, RGB_BEDROCK, classify_block, tint_water};
+use crate::map::{
+    REGION_CHUNKS_SIDE, RGBA_BYTES, RenderMode, SHADE_DIVISOR, SHADE_LOWEST_SCALE, TILE_BYTES,
+    TILE_PIXELS, TILE_WIDTH,
+};
 use crate::parse::{CHUNK_WIDTH, ParsedChunk, SectionBlocks};
 
 pub const UNSET_HEIGHT: i16 = i16::MIN;
@@ -8,11 +11,13 @@ pub const UNSET_HEIGHT: i16 = i16::MIN;
 const CHUNK_COLUMNS: usize = CHUNK_WIDTH * CHUNK_WIDTH;
 const TOP_LOCAL_Y: i16 = (CHUNK_WIDTH - 1) as i16;
 const OPAQUE_ALPHA: u8 = 255;
+const NETHER_CEILING_SECTION_Y: i8 = 7;
+const NETHER_MIN_CAVERN_AIR: u8 = 3;
 
 pub(crate) struct SurfaceBuffers {
     pub pixels: Vec<u8>,
     pub heights: Vec<i16>,
-    pub is_water: Vec<bool>,
+    pub skip_shading: Vec<bool>,
 }
 
 impl SurfaceBuffers {
@@ -20,9 +25,16 @@ impl SurfaceBuffers {
         Self {
             pixels: vec![0u8; TILE_BYTES],
             heights: vec![UNSET_HEIGHT; TILE_PIXELS],
-            is_water: vec![false; TILE_PIXELS],
+            skip_shading: vec![false; TILE_PIXELS],
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CeilingPhase {
+    Normal,
+    SkippingSolid,
+    InCavern,
 }
 
 struct ColumnState {
@@ -31,6 +43,10 @@ struct ColumnState {
     water_depth: [u8; CHUNK_COLUMNS],
     surface_y: [i16; CHUNK_COLUMNS],
     surface_rgb: [[u8; 3]; CHUNK_COLUMNS],
+    ceiling_phase: [CeilingPhase; CHUNK_COLUMNS],
+    air_run: [u8; CHUNK_COLUMNS],
+    wall_rgb: [Option<[u8; 3]>; CHUNK_COLUMNS],
+    is_cutaway: [bool; CHUNK_COLUMNS],
     remaining: usize,
 }
 
@@ -42,11 +58,24 @@ impl ColumnState {
             water_depth: [0; CHUNK_COLUMNS],
             surface_y: [UNSET_HEIGHT; CHUNK_COLUMNS],
             surface_rgb: [[0, 0, 0]; CHUNK_COLUMNS],
+            ceiling_phase: [CeilingPhase::Normal; CHUNK_COLUMNS],
+            air_run: [0; CHUNK_COLUMNS],
+            wall_rgb: [None; CHUNK_COLUMNS],
+            is_cutaway: [false; CHUNK_COLUMNS],
             remaining: CHUNK_COLUMNS,
         }
     }
 
-    fn apply_block(&mut self, col: usize, world_y: i16, visual: BlockVisual) {
+    fn apply_block(&mut self, col: usize, world_y: i16, visual: BlockVisual, ceiling_skip: bool) {
+        if ceiling_skip {
+            if self.ceiling_phase[col] == CeilingPhase::Normal {
+                self.ceiling_phase[col] = CeilingPhase::SkippingSolid;
+            }
+            if self.ceiling_phase[col] == CeilingPhase::SkippingSolid {
+                self.apply_ceiling_skip(col, visual);
+                return;
+            }
+        }
         match visual.kind {
             BlockKind::Air => {
                 if self.water_surface_y[col] != UNSET_HEIGHT {
@@ -65,26 +94,85 @@ impl ColumnState {
                     self.finalize_water(col);
                     return;
                 }
-                self.surface_y[col] = world_y;
-                self.surface_rgb[col] = visual.rgb;
-                self.resolved[col] = true;
-                self.remaining -= 1;
+                self.resolve_solid(col, world_y, visual.rgb);
             }
         }
     }
 
-    fn fill_uniform_solid(&mut self, top_world_y: i16, rgb: [u8; 3]) {
+    fn apply_ceiling_skip(&mut self, col: usize, visual: BlockVisual) {
+        match visual.kind {
+            BlockKind::Air => {
+                self.air_run[col] = self.air_run[col].saturating_add(1);
+                if self.air_run[col] >= NETHER_MIN_CAVERN_AIR {
+                    self.ceiling_phase[col] = CeilingPhase::InCavern;
+                }
+            }
+            BlockKind::Solid => {
+                self.air_run[col] = 0;
+                self.record_wall_rgb(col, visual.rgb);
+            }
+            BlockKind::Water => {
+                self.air_run[col] = 0;
+            }
+        }
+    }
+
+    fn record_wall_rgb(&mut self, col: usize, rgb: [u8; 3]) {
+        if self.wall_rgb[col].is_none() || self.wall_rgb[col] == Some(RGB_BEDROCK) {
+            self.wall_rgb[col] = Some(rgb);
+        }
+    }
+
+    fn resolve_solid(&mut self, col: usize, world_y: i16, rgb: [u8; 3]) {
+        self.surface_y[col] = world_y;
+        self.surface_rgb[col] = rgb;
+        self.resolved[col] = true;
+        self.remaining -= 1;
+    }
+
+    fn fill_uniform_solid(&mut self, top_world_y: i16, rgb: [u8; 3], ceiling_skip: bool) {
         for col in 0..CHUNK_COLUMNS {
             if self.resolved[col] {
+                continue;
+            }
+            if ceiling_skip && self.ceiling_phase[col] != CeilingPhase::InCavern {
+                self.ceiling_phase[col] = CeilingPhase::SkippingSolid;
+                self.air_run[col] = 0;
+                self.record_wall_rgb(col, rgb);
                 continue;
             }
             if self.water_surface_y[col] != UNSET_HEIGHT {
                 self.finalize_water(col);
             } else {
+                self.resolve_solid(col, top_world_y, rgb);
+            }
+        }
+    }
+
+    fn scan_uniform_water(&mut self, top_world_y: i16, depth_add: u8, ceiling_skip: bool) {
+        for col in 0..CHUNK_COLUMNS {
+            if self.resolved[col] {
+                continue;
+            }
+            if ceiling_skip && self.ceiling_phase[col] != CeilingPhase::InCavern {
+                self.ceiling_phase[col] = CeilingPhase::SkippingSolid;
+                self.air_run[col] = 0;
+                continue;
+            }
+            if self.water_surface_y[col] == UNSET_HEIGHT {
+                self.water_surface_y[col] = top_world_y;
                 self.surface_y[col] = top_world_y;
-                self.surface_rgb[col] = rgb;
-                self.resolved[col] = true;
-                self.remaining -= 1;
+            }
+            self.water_depth[col] = self.water_depth[col].saturating_add(depth_add);
+        }
+    }
+
+    fn advance_ceiling_air_gap(&mut self) {
+        self.finalize_open_water();
+        for col in 0..CHUNK_COLUMNS {
+            if !self.resolved[col] && self.ceiling_phase[col] != CeilingPhase::InCavern {
+                self.ceiling_phase[col] = CeilingPhase::InCavern;
+                self.air_run[col] = NETHER_MIN_CAVERN_AIR;
             }
         }
     }
@@ -93,6 +181,18 @@ impl ColumnState {
         for col in 0..CHUNK_COLUMNS {
             if !self.resolved[col] && self.water_surface_y[col] != UNSET_HEIGHT {
                 self.finalize_water(col);
+            }
+        }
+    }
+
+    fn finalize_nether_walls(&mut self) {
+        for col in 0..CHUNK_COLUMNS {
+            if self.resolved[col] {
+                continue;
+            }
+            if let Some(rgb) = self.wall_rgb[col] {
+                self.is_cutaway[col] = true;
+                self.resolve_solid(col, 0, darken_wall(rgb));
             }
         }
     }
@@ -107,6 +207,7 @@ impl ColumnState {
 pub(crate) fn write_chunk_surface(
     chunk: &ParsedChunk<'_>,
     slot: usize,
+    mode: RenderMode,
     surface: &mut SurfaceBuffers,
 ) -> Result<(), CoreError> {
     let mut state = ColumnState::new();
@@ -119,20 +220,66 @@ pub(crate) fn write_chunk_surface(
             break;
         }
         let section = &chunk.sections[idx];
-        if let Some(prev_y) = prev_section_y
-            && i16::from(prev_y) - i16::from(section.y) > 1
-        {
+        let Some(top_local_y) = section_top_local_y(section.y, mode) else {
+            continue;
+        };
+        handle_section_gap(prev_section_y, section.y, mode, &mut state);
+        let ceiling_skip = mode == RenderMode::NetherAuto && section.y <= NETHER_CEILING_SECTION_Y;
+        if ceiling_skip && prev_section_y.is_some_and(|py| py > NETHER_CEILING_SECTION_Y) {
             state.finalize_open_water();
         }
-        scan_section(section, &mut state)?;
+        scan_section(section, top_local_y, ceiling_skip, &mut state)?;
         prev_section_y = Some(section.y);
     }
+
     state.finalize_open_water();
+    if mode == RenderMode::NetherAuto {
+        state.finalize_nether_walls();
+    }
     blit_chunk(slot, &state, surface);
     Ok(())
 }
 
-fn scan_section(section: &SectionBlocks<'_>, state: &mut ColumnState) -> Result<(), CoreError> {
+fn section_top_local_y(section_y: i8, mode: RenderMode) -> Option<usize> {
+    let base_y = i16::from(section_y) * CHUNK_WIDTH as i16;
+    match mode {
+        RenderMode::TopDown | RenderMode::NetherAuto => Some(TOP_LOCAL_Y as usize),
+        RenderMode::MaxY(max_y) => {
+            if base_y > max_y {
+                return None;
+            }
+            Some((max_y - base_y).min(TOP_LOCAL_Y) as usize)
+        }
+    }
+}
+
+fn handle_section_gap(
+    prev_section_y: Option<i8>,
+    section_y: i8,
+    mode: RenderMode,
+    state: &mut ColumnState,
+) {
+    if let Some(prev_y) = prev_section_y
+        && i16::from(prev_y) - i16::from(section_y) > 1
+    {
+        state.finalize_open_water();
+        if mode == RenderMode::NetherAuto && section_y < NETHER_CEILING_SECTION_Y {
+            state.advance_ceiling_air_gap();
+        }
+    } else if prev_section_y.is_none()
+        && mode == RenderMode::NetherAuto
+        && section_y < NETHER_CEILING_SECTION_Y
+    {
+        state.advance_ceiling_air_gap();
+    }
+}
+
+fn scan_section(
+    section: &SectionBlocks<'_>,
+    top_local_y: usize,
+    ceiling_skip: bool,
+    state: &mut ColumnState,
+) -> Result<(), CoreError> {
     let visuals: Vec<BlockVisual> = section
         .palette
         .iter()
@@ -140,27 +287,37 @@ fn scan_section(section: &SectionBlocks<'_>, state: &mut ColumnState) -> Result<
         .collect();
     let base_y = i16::from(section.y) * CHUNK_WIDTH as i16;
     if visuals.len() == 1 {
-        return match visuals[0].kind {
-            BlockKind::Air => {
-                state.finalize_open_water();
-                Ok(())
-            }
-            BlockKind::Solid => {
-                state.fill_uniform_solid(base_y + TOP_LOCAL_Y, visuals[0].rgb);
-                Ok(())
-            }
-            BlockKind::Water => {
-                scan_uniform_water(base_y, state);
-                Ok(())
-            }
-        };
+        return scan_uniform_section(base_y, top_local_y, visuals[0], ceiling_skip, state);
     }
-    for local_y in (0..CHUNK_WIDTH).rev() {
+    for local_y in (0..=top_local_y).rev() {
         if state.remaining == 0 {
             break;
         }
         let world_y = base_y + local_y as i16;
-        scan_layer(section, local_y, world_y, &visuals, state)?;
+        scan_layer(section, local_y, world_y, &visuals, ceiling_skip, state)?;
+    }
+    Ok(())
+}
+
+fn scan_uniform_section(
+    base_y: i16,
+    top_local_y: usize,
+    visual: BlockVisual,
+    ceiling_skip: bool,
+    state: &mut ColumnState,
+) -> Result<(), CoreError> {
+    let top_world_y = base_y + top_local_y as i16;
+    let layer_count = (top_local_y + 1) as u8;
+    match visual.kind {
+        BlockKind::Air => {
+            if ceiling_skip {
+                state.advance_ceiling_air_gap();
+            } else {
+                state.finalize_open_water();
+            }
+        }
+        BlockKind::Solid => state.fill_uniform_solid(top_world_y, visual.rgb, ceiling_skip),
+        BlockKind::Water => state.scan_uniform_water(top_world_y, layer_count, ceiling_skip),
     }
     Ok(())
 }
@@ -170,6 +327,7 @@ fn scan_layer(
     local_y: usize,
     world_y: i16,
     visuals: &[BlockVisual],
+    ceiling_skip: bool,
     state: &mut ColumnState,
 ) -> Result<(), CoreError> {
     for local_z in 0..CHUNK_WIDTH {
@@ -179,24 +337,18 @@ fn scan_layer(
                 continue;
             }
             let palette_idx = section.palette_index_at(local_x, local_y, local_z)?;
-            state.apply_block(col, world_y, visuals[palette_idx]);
+            state.apply_block(col, world_y, visuals[palette_idx], ceiling_skip);
         }
     }
     Ok(())
 }
 
-fn scan_uniform_water(base_y: i16, state: &mut ColumnState) {
-    let top_y = base_y + TOP_LOCAL_Y;
-    for col in 0..CHUNK_COLUMNS {
-        if state.resolved[col] {
-            continue;
-        }
-        if state.water_surface_y[col] == UNSET_HEIGHT {
-            state.water_surface_y[col] = top_y;
-            state.surface_y[col] = top_y;
-        }
-        state.water_depth[col] = state.water_depth[col].saturating_add(CHUNK_WIDTH as u8);
-    }
+fn darken_wall(rgb: [u8; 3]) -> [u8; 3] {
+    [
+        ((u32::from(rgb[0]) * SHADE_LOWEST_SCALE) / SHADE_DIVISOR) as u8,
+        ((u32::from(rgb[1]) * SHADE_LOWEST_SCALE) / SHADE_DIVISOR) as u8,
+        ((u32::from(rgb[2]) * SHADE_LOWEST_SCALE) / SHADE_DIVISOR) as u8,
+    ]
 }
 
 fn blit_chunk(slot: usize, state: &ColumnState, surface: &mut SurfaceBuffers) {
@@ -210,8 +362,13 @@ fn blit_chunk(slot: usize, state: &ColumnState, surface: &mut SurfaceBuffers) {
                 continue;
             }
             let tile_idx = row_offset + local_x;
-            surface.heights[tile_idx] = state.surface_y[col];
-            surface.is_water[tile_idx] = state.water_surface_y[col] != UNSET_HEIGHT;
+            surface.heights[tile_idx] = if state.is_cutaway[col] {
+                UNSET_HEIGHT
+            } else {
+                state.surface_y[col]
+            };
+            surface.skip_shading[tile_idx] =
+                state.is_cutaway[col] || state.water_surface_y[col] != UNSET_HEIGHT;
             let px = tile_idx * RGBA_BYTES;
             let [r, g, b] = state.surface_rgb[col];
             surface.pixels[px] = r;

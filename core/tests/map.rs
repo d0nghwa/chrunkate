@@ -1,7 +1,9 @@
 mod common;
 
 use chrunkate_core::CoreError;
-use chrunkate_core::map::{REGION_CHUNKS_SIDE, RGBA_BYTES, TILE_BYTES, TILE_WIDTH, render_region};
+use chrunkate_core::map::{
+    REGION_CHUNKS_SIDE, RGBA_BYTES, RenderMode, TILE_BYTES, TILE_WIDTH, render_region,
+};
 use chrunkate_core::parse::{
     CHUNK_WIDTH, COMPRESSION_NONE, CompactOutcome, MASK_BYTES, REGION_CHUNKS, compact_region,
     scan_region_meta,
@@ -18,7 +20,7 @@ fn renders_real_regions_with_consistent_metadata_and_alpha() {
     for (fixture, expected_chunks) in [("region_r.-2.-2.mca", 344usize), ("region_r.-1.1.mca", 135)]
     {
         let mca = common::load_fixture(fixture);
-        let tile = render_region(&mca).expect("render succeeds");
+        let tile = render_region(&mca, RenderMode::TopDown).expect("render succeeds");
         let meta = scan_region_meta(&mca).expect("meta scan succeeds");
 
         assert_eq!(tile.pixels.len(), TILE_BYTES);
@@ -39,7 +41,7 @@ fn renders_real_regions_with_consistent_metadata_and_alpha() {
         }
         if fixture == "region_r.-2.-2.mca" {
             assert_eq!(opaque_full_chunks, 16);
-            assert_eq!(render_region(&mca).unwrap(), tile);
+            assert_eq!(render_region(&mca, RenderMode::TopDown).unwrap(), tile);
         }
     }
 }
@@ -47,7 +49,7 @@ fn renders_real_regions_with_consistent_metadata_and_alpha() {
 #[test]
 fn compacted_region_renders_identically_for_kept_chunks() {
     let original = common::load_fixture("region_r.-2.-2.mca");
-    let orig_tile = render_region(&original).unwrap();
+    let orig_tile = render_region(&original, RenderMode::TopDown).unwrap();
 
     let mut mask = [0u8; MASK_BYTES];
     for (slot, chunk) in orig_tile.chunks.iter().enumerate() {
@@ -62,7 +64,7 @@ fn compacted_region_renders_identically_for_kept_chunks() {
     else {
         panic!("expected compacted Write outcome");
     };
-    let comp_tile = render_region(&compacted).unwrap();
+    let comp_tile = render_region(&compacted, RenderMode::TopDown).unwrap();
 
     for slot in 0..REGION_CHUNKS {
         let deleted = (mask[slot / 8] & (1 << (slot % 8))) != 0;
@@ -121,7 +123,7 @@ fn applies_invisible_skip_height_shading_and_water_depth() {
         Some(&longs),
     );
     let mca = common::build_mca(&[(0, 1000, COMPRESSION_NONE, &nbt)]);
-    let tile = render_region(&mca).expect("synthetic render succeeds");
+    let tile = render_region(&mca, RenderMode::TopDown).expect("synthetic render succeeds");
 
     let neutral = pixel_at(&tile.pixels, 0, 0);
     let uphill = pixel_at(&tile.pixels, 0, 1);
@@ -163,7 +165,7 @@ fn shades_bright_snow_calcite_sand_and_ice_without_overflow() {
         Some(&longs),
     );
     let mca = common::build_mca(&[(0, 1000, COMPRESSION_NONE, &nbt)]);
-    let tile = render_region(&mca).expect("bright block render succeeds");
+    let tile = render_region(&mca, RenderMode::TopDown).expect("bright block render succeeds");
 
     assert_eq!(pixel_at(&tile.pixels, 0, 0), [220, 220, 220, OPAQUE_ALPHA]);
     assert_eq!(pixel_at(&tile.pixels, 0, 1), [255, 255, 255, OPAQUE_ALPHA]);
@@ -206,7 +208,7 @@ fn skips_modern_ground_clutter_without_gray_speckles_or_height_bumps() {
         Some(&longs),
     );
     let mca = common::build_mca(&[(0, 1000, COMPRESSION_NONE, &nbt)]);
-    let tile = render_region(&mca).expect("clutter render succeeds");
+    let tile = render_region(&mca, RenderMode::TopDown).expect("clutter render succeeds");
 
     for z in 0..6 {
         assert_eq!(
@@ -242,7 +244,8 @@ fn water_skips_slope_shading_and_finalizes_across_uniform_air_section() {
         ],
     );
     let mca = common::build_mca(&[(0, 1000, COMPRESSION_NONE, &nbt)]);
-    let tile = render_region(&mca).expect("multi-section water render succeeds");
+    let tile =
+        render_region(&mca, RenderMode::TopDown).expect("multi-section water render succeeds");
 
     assert_eq!(pixel_at(&tile.pixels, 0, 1), [78, 122, 232, OPAQUE_ALPHA]);
     assert_eq!(pixel_at(&tile.pixels, 0, 2), [127, 178, 56, OPAQUE_ALPHA]);
@@ -250,8 +253,100 @@ fn water_skips_slope_shading_and_finalizes_across_uniform_air_section() {
 }
 
 #[test]
+fn nether_auto_and_max_y_render_roof_caverns_and_solid_pillars() {
+    let palette = [
+        "minecraft:air",
+        "minecraft:bedrock",
+        "minecraft:netherrack",
+        "minecraft:blue_ice",
+        "minecraft:crimson_nylium",
+        "minecraft:lava",
+    ];
+    let mut sec8 = [0u64; SECTION_LONGS_4BIT];
+    // (0, 0): roof build at y = 129 (sec 8, local_y = 1)
+    set_block_4bit(&mut sec8, 0, 1, 0, 3);
+
+    let mut sec7 = [0u64; SECTION_LONGS_4BIT];
+    // Solid bedrock roof at y = 127 across our test columns
+    for (x, z) in [(0, 0), (1, 0), (2, 0), (3, 0), (3, 1)] {
+        set_block_4bit(&mut sec7, x, 15, z, 1);
+    }
+    // (1, 0): netherrack y=126..120, 2-block air pocket y=119..118, netherrack y=117..115, open air y=114..112 (3 blocks!)
+    for ly in 8..=14 {
+        set_block_4bit(&mut sec7, 1, ly, 0, 2);
+    }
+    for ly in 3..=5 {
+        set_block_4bit(&mut sec7, 1, ly, 0, 2);
+    }
+    // (2, 0) and (3, 1): netherrack y=126..120, open air y=119..112
+    for ly in 8..=14 {
+        set_block_4bit(&mut sec7, 2, ly, 0, 2);
+        set_block_4bit(&mut sec7, 3, ly, 1, 2);
+    }
+    // (3, 0): solid pillar all through sec 7 (y=126..112)
+    for ly in 0..=14 {
+        set_block_4bit(&mut sec7, 3, ly, 0, 2);
+    }
+
+    let mut pillar_sec = [0u64; SECTION_LONGS_4BIT];
+    for ly in 0..16 {
+        set_block_4bit(&mut pillar_sec, 3, ly, 0, 2);
+    }
+
+    let mut sec4 = pillar_sec;
+    // (1, 0) & (3, 1): crimson_nylium at y = 64 (sec 4, local_y = 0)
+    set_block_4bit(&mut sec4, 1, 0, 0, 4);
+    set_block_4bit(&mut sec4, 3, 0, 1, 4);
+
+    let mut sec1 = pillar_sec;
+    // (2, 0): lava ocean at y = 31 (sec 1, local_y = 15)
+    set_block_4bit(&mut sec1, 2, 15, 0, 5);
+
+    let nbt = common::build_chunk_nbt_with_sections(
+        DV_26_4_1,
+        0,
+        0,
+        "status",
+        "minecraft:full",
+        &[
+            (8, &palette, Some(&sec8)),
+            (7, &palette, Some(&sec7)),
+            (6, &palette, Some(&pillar_sec)),
+            (5, &palette, Some(&pillar_sec)),
+            (4, &palette, Some(&sec4)),
+            (3, &palette, Some(&pillar_sec)),
+            (2, &palette, Some(&pillar_sec)),
+            (1, &palette, Some(&sec1)),
+        ],
+    );
+    let mca = common::build_mca(&[(0, 1000, COMPRESSION_NONE, &nbt)]);
+
+    // Roof (TopDown): shows y=129 blue_ice at (0,0) and flat bedrock everywhere else
+    let roof = render_region(&mca, RenderMode::TopDown).expect("roof render");
+    assert_eq!(pixel_at(&roof.pixels, 0, 0), [138, 138, 220, OPAQUE_ALPHA]);
+    assert_eq!(pixel_at(&roof.pixels, 1, 0), [72, 72, 72, OPAQUE_ALPHA]);
+
+    // Auto (NetherAuto): preserves roof build, skips 2-block pocket to crimson_nylium, finds lava,
+    // and darkens solid netherrack pillar without casting a cliff shadow onto (3, 1)
+    let auto = render_region(&mca, RenderMode::NetherAuto).expect("nether auto render");
+    assert_eq!(pixel_at(&auto.pixels, 0, 0), [138, 138, 220, OPAQUE_ALPHA]);
+    assert_eq!(pixel_at(&auto.pixels, 1, 0), [163, 41, 42, OPAQUE_ALPHA]);
+    assert_eq!(pixel_at(&auto.pixels, 2, 0), [220, 88, 0, OPAQUE_ALPHA]);
+    assert_eq!(pixel_at(&auto.pixels, 3, 0), [59, 1, 0, OPAQUE_ALPHA]);
+    assert_eq!(pixel_at(&auto.pixels, 3, 1), [163, 41, 42, OPAQUE_ALPHA]);
+
+    // MaxY(64): ignores y > 64 (roof build & bedrock hidden), slices at y = 64
+    let slice = render_region(&mca, RenderMode::MaxY(64)).expect("max_y 64 render");
+    assert_eq!(pixel_at(&slice.pixels, 0, 0), [0, 0, 0, 0]);
+    assert_eq!(pixel_at(&slice.pixels, 1, 0), [163, 41, 42, OPAQUE_ALPHA]);
+    assert_eq!(pixel_at(&slice.pixels, 2, 0), [220, 88, 0, OPAQUE_ALPHA]);
+    assert_eq!(pixel_at(&slice.pixels, 3, 0), [96, 1, 0, OPAQUE_ALPHA]);
+    assert_eq!(pixel_at(&slice.pixels, 3, 1), [163, 41, 42, OPAQUE_ALPHA]);
+}
+
+#[test]
 fn renders_empty_zero_byte_mca_as_transparent_tile() {
-    let tile = render_region(&[]).expect("0-byte mca renders as empty tile");
+    let tile = render_region(&[], RenderMode::TopDown).expect("0-byte mca renders as empty tile");
     assert_eq!(tile.pixels.len(), TILE_BYTES);
     assert!(tile.pixels.iter().all(|&byte| byte == 0));
     assert!(tile.chunks.iter().all(|chunk| !chunk.exists()));
@@ -261,7 +356,7 @@ fn renders_empty_zero_byte_mca_as_transparent_tile() {
 fn rejects_chunk_with_mismatched_slot_coordinates() {
     let nbt = common::build_minimal_chunk_nbt(DV_26_4_1, "status", "minecraft:full");
     let mca = common::build_mca(&[(5, 1000, COMPRESSION_NONE, &nbt)]);
-    let err = render_region(&mca).unwrap_err();
+    let err = render_region(&mca, RenderMode::TopDown).unwrap_err();
     assert!(matches!(
         err,
         CoreError::ChunkSlotMismatch {

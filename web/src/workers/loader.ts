@@ -1,5 +1,6 @@
 import type { RegionKey, WorldSource } from '../world/types';
 import { type RenderRegionResult, WorkerPool } from './pool';
+import type { RegionRenderMode } from './protocol';
 import { type RegionRequest, RegionScheduler, type ScheduledRegionJob } from './scheduler';
 
 export interface RegionLoaderCallbacks {
@@ -14,6 +15,7 @@ export class RegionLoader {
   private readonly pool: WorkerPool;
   private readonly callbacks: RegionLoaderCallbacks;
   private dimensionId: string | null = null;
+  private renderMode: RegionRenderMode = 'top_down';
   private disposed = false;
 
   constructor(source: WorldSource, pool: WorkerPool, callbacks: RegionLoaderCallbacks) {
@@ -22,8 +24,17 @@ export class RegionLoader {
     this.callbacks = callbacks;
   }
 
-  setDimension(dimensionId: string): void {
+  setDimension(dimensionId: string, renderMode: RegionRenderMode = 'top_down'): void {
     this.dimensionId = dimensionId;
+    this.renderMode = renderMode;
+    this.scheduler.reset();
+  }
+
+  setRenderMode(renderMode: RegionRenderMode): void {
+    if (this.renderMode === renderMode) {
+      return;
+    }
+    this.renderMode = renderMode;
     this.scheduler.reset();
   }
 
@@ -57,21 +68,25 @@ export class RegionLoader {
       if (!job) {
         break;
       }
-      this.runJob(this.dimensionId, job);
+      this.runJob(this.dimensionId, this.renderMode, job);
     }
     if (this.scheduler.isIdle()) {
       this.callbacks.onIdle?.();
     }
   }
 
-  private runJob(dimensionId: string, job: ScheduledRegionJob): void {
+  private runJob(
+    dimensionId: string,
+    renderMode: RegionRenderMode,
+    job: ScheduledRegionJob,
+  ): void {
     this.source
       .readRegion(dimensionId, job.rx, job.rz)
       .then((bytes) => {
         if (this.disposed || job.generation !== this.scheduler.currentGeneration()) {
           return null;
         }
-        return this.pool.renderRegion(bytes, job.wantFull);
+        return this.pool.renderRegion(bytes, job.wantFull, renderMode);
       })
       .then((result) => {
         const current = this.scheduler.complete(job.key, job.generation);

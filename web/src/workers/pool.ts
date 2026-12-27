@@ -1,5 +1,10 @@
 import type { LevelInfo } from '../world/types';
-import type { CompactRegionOutcome, WorkerRequest, WorkerResponse } from './protocol';
+import type {
+  CompactRegionOutcome,
+  RegionRenderMode,
+  WorkerRequest,
+  WorkerResponse,
+} from './protocol';
 
 const DEFAULT_CONCURRENCY = 4;
 const MAX_WORKERS = 8;
@@ -60,12 +65,17 @@ export class WorkerPool {
     });
   }
 
-  renderRegion(bytes: ArrayBuffer, wantFull: boolean): Promise<RenderRegionResult> {
+  renderRegion(
+    bytes: ArrayBuffer,
+    wantFull: boolean,
+    mode: RegionRenderMode = 'top_down',
+  ): Promise<RenderRegionResult> {
     const request: WorkerRequest = {
       kind: 'renderRegion',
       id: this.nextRequestId++,
       bytes,
       wantFull,
+      mode,
     };
     return this.enqueue(request, [bytes]).then((res) => {
       if (res.kind !== 'renderRegionOk') {

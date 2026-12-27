@@ -83,4 +83,25 @@ describe('TileCache', () => {
     expect(cache.lodCount()).toBe(0);
     expect(cache.fullCount()).toBe(0);
   });
+
+  it('clearBitmaps closes and nulls bitmaps while preserving scanned chunk metadata', () => {
+    const cache = new TileCache<FakeTileImage>(4);
+    const lod = new FakeTileImage(64);
+    const full = new FakeTileImage(512);
+    const metaBuf = new ArrayBuffer(META_BUFFER_BYTES);
+    cache.setTile('0,0', lod, full, metaBuf);
+    cache.setError('1,0', 'transient error');
+
+    const metaBefore = cache.get('0,0')?.meta;
+    cache.clearBitmaps();
+
+    expect(lod.closed).toBe(true);
+    expect(full.closed).toBe(true);
+    expect(cache.lodCount()).toBe(0);
+    expect(cache.fullCount()).toBe(0);
+    expect(cache.getError('1,0')).toBeUndefined();
+    expect(cache.get('0,0')?.lodBitmap).toBeNull();
+    expect(cache.get('0,0')?.fullBitmap).toBeNull();
+    expect(cache.get('0,0')?.meta).toBe(metaBefore);
+  });
 });

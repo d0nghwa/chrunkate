@@ -186,8 +186,24 @@ describe('App UI + webkitdirectory selector integration', () => {
       () => container.querySelector('[data-testid="selection-count"]')?.textContent === '0 selected',
     );
 
+    expect(container.querySelector('[aria-label="Nether slice"]')).toBeNull();
+
     (tabs[1] as HTMLButtonElement).click();
     await waitFor(() => tabs[1]?.getAttribute('aria-pressed') === 'true');
+
+    const netherSliceGroup = container.querySelector('[aria-label="Nether slice"]');
+    expect(netherSliceGroup).not.toBeNull();
+    const sliceButtons = Array.from(netherSliceGroup!.querySelectorAll('button'));
+    expect(sliceButtons.map((b) => b.textContent)).toEqual(['Auto', 'Roof', 'Y ≤ 64']);
+    expect(sliceButtons[0]?.getAttribute('aria-pressed')).toBe('true');
+
+    sliceButtons[2]!.click();
+    await waitFor(() => sliceButtons[2]?.getAttribute('aria-pressed') === 'true');
+    await activeController.waitUntilIdle();
+
+    sliceButtons[1]!.click();
+    await waitFor(() => sliceButtons[1]?.getAttribute('aria-pressed') === 'true');
+    await activeController.waitUntilIdle();
 
     dispatchSelectedFiles(input, []);
     expect(container.querySelector('[role="alert"]')).toBeNull();

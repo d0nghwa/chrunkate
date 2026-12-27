@@ -1,12 +1,36 @@
+import { NETHER_DIMENSION_ID, type NetherViewMode } from '../workers/protocol';
 import type { ExportProgress, ExportSummary } from '../world/exporter';
 import type { DimensionListing, LevelInfo } from '../world/types';
 import { formatBytes, formatDimensionLabel } from './format';
+
+const NETHER_VIEW_OPTIONS: readonly {
+  readonly value: NetherViewMode;
+  readonly label: string;
+  readonly title: string;
+}[] = [
+  {
+    value: 'auto',
+    label: 'Auto',
+    title: 'Show roof builds (Y ≥ 128) and skip ceiling to first cavern',
+  },
+  {
+    value: 'roof',
+    label: 'Roof',
+    title: 'Top-down view from Y = 255 (Nether roof)',
+  },
+  {
+    value: 'y64',
+    label: 'Y ≤ 64',
+    title: 'Horizontal slice from Y = 64 downward',
+  },
+];
 
 export interface TopBarProps {
   readonly opening: boolean;
   readonly levelInfo: LevelInfo | null;
   readonly dimensions: readonly DimensionListing[];
   readonly activeDimensionId: string | null;
+  readonly netherView: NetherViewMode;
   readonly totalSelectedCount: number;
   readonly canExport: boolean;
   readonly exportBusy: boolean;
@@ -15,6 +39,7 @@ export interface TopBarProps {
   readonly error: string | null;
   readonly onOpenWorld: () => void;
   readonly onSelectDimension: (dimensionId: string) => void;
+  readonly onNetherViewChange: (view: NetherViewMode) => void;
   readonly onExport: () => void;
   readonly onDismissExportSummary: () => void;
   readonly onDismissError: () => void;
@@ -25,6 +50,7 @@ export function TopBar({
   levelInfo,
   dimensions,
   activeDimensionId,
+  netherView,
   totalSelectedCount,
   canExport,
   exportBusy,
@@ -33,6 +59,7 @@ export function TopBar({
   error,
   onOpenWorld,
   onSelectDimension,
+  onNetherViewChange,
   onExport,
   onDismissExportSummary,
   onDismissError,
@@ -56,7 +83,28 @@ export function TopBar({
           {opening ? 'Opening…' : 'Open World'}
         </button>
 
-        {levelInfo && (
+        {activeDimensionId === NETHER_DIMENSION_ID && (
+        <div className="dimension-tabs" role="group" aria-label="Nether slice">
+          {NETHER_VIEW_OPTIONS.map((option) => {
+            const active = netherView === option.value;
+            return (
+              <button
+                key={option.value}
+                type="button"
+                className={active ? 'btn btn-tab active' : 'btn btn-tab'}
+                aria-pressed={active}
+                title={option.title}
+                disabled={exportBusy}
+                onClick={() => onNetherViewChange(option.value)}
+              >
+                {option.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {levelInfo && (
           <div className="world-meta" data-testid="world-meta">
             <span className="world-name">{levelInfo.levelName}</span>
             <span className="world-version">{levelInfo.versionName}</span>
@@ -83,6 +131,27 @@ export function TopBar({
             );
           })}
         </nav>
+      )}
+
+      {activeDimensionId === NETHER_DIMENSION_ID && (
+        <div className="dimension-tabs" role="group" aria-label="Nether slice">
+          {NETHER_VIEW_OPTIONS.map((option) => {
+            const active = netherView === option.value;
+            return (
+              <button
+                key={option.value}
+                type="button"
+                className={active ? 'btn btn-tab active' : 'btn btn-tab'}
+                aria-pressed={active}
+                title={option.title}
+                disabled={exportBusy}
+                onClick={() => onNetherViewChange(option.value)}
+              >
+                {option.label}
+              </button>
+            );
+          })}
+        </div>
       )}
 
       {levelInfo && (

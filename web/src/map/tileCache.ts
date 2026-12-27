@@ -132,6 +132,17 @@ export class TileCache<TImage extends TileImage = ImageBitmap> {
     return evicted;
   }
 
+  clearBitmaps(): void {
+    for (const entry of this.tiles.values()) {
+      entry.lodBitmap?.close();
+      entry.lodBitmap = null;
+      entry.fullBitmap?.close();
+      entry.fullBitmap = null;
+    }
+    this.errors.clear();
+    this.fullLru.clear();
+  }
+
   dispose(): void {
     for (const entry of this.tiles.values()) {
       entry.lodBitmap?.close();
