@@ -1,4 +1,4 @@
-# [chrunkate](https://github.com/d0nghwa/chrunkate)
+# [chrunkate](https://d0nghwa.github.io/chrunkate/)
 
 In-browser Minecraft: Java Edition chunk pruner. World files stay on your device — parsing, rendering, selection, and `.zip` export all run locally in the browser via Rust/WASM and Web Workers.
 
